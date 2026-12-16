@@ -26,8 +26,16 @@ state/posts.db            <- auto-gawa pag-first run, naka-commit pabalik
 
 ## Setup (GitHub)
 
-1. Gumawa ng **Public** repo (hal. `tg-scraper`) → Create.
-2. Upload ang lahat ng files na ito (Add file → Upload files), kasama ang `.github/workflows/scrape.yml`.
+1. Gumawa ng **Public** repo (hal. `tg-scraper`) → Create (huwag i-check ang "Add a README").
+2. I-push ang folder na ito — naka-initialize na ito bilang git repo (`main`, may initial commit):
+
+   ```powershell
+   cd C:\temp\tg_scraper
+   git remote add origin https://github.com/<GITHUB-USERNAME>/tg-scraper.git
+   git push -u origin main
+   ```
+
+   (Sa unang push, magbubukas ng browser para sa GitHub sign-in.) Alternatibo kung ayaw mag-git: **Add file → Upload files** (isama ang `.github/workflows/scrape.yml`).
 3. **Settings → Secrets and variables → Actions → New repository secret**:
    - `TG_API_ID`
    - `TG_API_HASH`
@@ -37,6 +45,28 @@ state/posts.db            <- auto-gawa pag-first run, naka-commit pabalik
 5. **Actions → tg-scraper → Run workflow** → i-check ang `dry_run` → Run (scrape + watermark lang, walang send). Tingnan ang logs.
 6. Pag OK, Run workflow ulit na hindi naka-check ang dry_run → magsisimula na ang posting.
 7. Ang schedule (`*/5 * * * *`) ay automatic na tatakbo pagkatapos.
+
+> Note: Kapag naka-set na ang 4 secrets, ang schedule mismo ang magsisimula ng live posting (max 3 posts/run).
+> Kaya kung gusto mong i-test muna ang dry run, gawin ang step 5 bago i-add ang mga secrets.
+
+## Kunin ang TG_GROUP_ID (one-time, sa PC)
+
+```powershell
+cd C:\temp\tg_tools
+$env:TG_API_ID="31222609"
+$env:TG_API_HASH="<ang 32-char api_hash mo>"
+python list_dialogs.py
+```
+
+Ang `session.txt` sa parehong folder ay awtomatikong gagamitin. Yung `-100…` na ID ang `TG_GROUP_ID`.
+Shortcut (walang script): sa Telegram Desktop, i-copy ang message link ng isang post sa group
+(`https://t.me/c/1234567890/55`) → ang group ID ay `-1001234567890`.
+
+Para kopyahin ang session para sa `TG_SESSION` secret (hindi lumalabas sa screen):
+
+```powershell
+Get-Content C:\temp\tg_tools\session.txt -Raw | Set-Clipboard
+```
 
 ## Mga dapat i-tune sa `config.yaml`
 
