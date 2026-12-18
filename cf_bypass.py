@@ -77,7 +77,6 @@ class CloudflareGuard:
             geoip=False,
         )
         if proxy_url:
-            # Firefox/Playwright uses socks5:// (DNS is automatically proxied for SOCKS5)
             ff_proxy = proxy_url.replace("socks5h://", "socks5://")
             camou_kwargs["proxy"] = {"server": ff_proxy}
 
@@ -88,6 +87,7 @@ class CloudflareGuard:
 
             ok = False
             clicks = 0
+            api_tested = False
             while time.time() - t0 < self.max_wait:
                 time.sleep(3)
                 cookies = page.context.cookies()
@@ -95,22 +95,37 @@ class CloudflareGuard:
 
                 try:
                     txt = page.evaluate("document.body ? document.body.innerText : ''") or ""
+                    title = (page.title() or "").lower()
                 except Exception:
                     txt = ""
+                    title = ""
 
                 if _looks_blocked(txt):
                     raise RuntimeError(f"Cloudflare block: {txt[:140]!r}")
 
-                if has_cf:
-                    resp2 = page.goto(self.solve_url, wait_until="domcontentloaded", timeout=60000)
-                    self.log(f"  [cf] api goto: status={getattr(resp2, 'status', '?')}")
-                    try:
-                        txt = page.evaluate("document.body ? document.body.innerText : ''") or ""
-                    except Exception:
-                        txt = ""
-                    if _looks_like_json(txt):
-                        ok = True
-                        break
+                is_cf_page = (
+                    "just a moment" in title
+                    or "security verification" in title
+                    or "verify you are human" in txt.lower()
+                )
+
+                # Kapag lumipas na ang CF challenge sa homepage (may cf_clearance o loaded na ang site)
+                if has_cf or (not is_cf_page and len(txt.strip()) > 100):
+                    if not api_tested:
+                        api_tested = True
+                        try:
+                            api_res = page.evaluate(
+                                """async (u) => {
+                                    const r = await fetch(u, {credentials: 'include'});
+                                    return {status: r.status, text: (await r.text()).slice(0, 200)};
+                                }""",
+                                self.solve_url,
+                            )
+                            self.log(f"  [cf] in-page api check: status={api_res.get('status')}")
+                        except Exception as e:
+                            self.log(f"  [cf] in-page api check err: {e}")
+                    ok = True
+                    break
 
                 if clicks < 15:
                     clicks += self._try_click_checkbox(page)
