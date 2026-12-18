@@ -80,11 +80,16 @@ jobs:
 
       - name: Fetch Camoufox browser (no-op kung naka-cache)
         if: steps.cache-camoucat.outputs.cache-hit != 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           mkdir -p ~/.cache/camoucat
-          curl -fL "https://github.com" -o /tmp/camoucat.zip
-          unzip -q -o /tmp/camoucat.zip -d ~/.cache/camoucat
-          rm -f /tmp/camoucat.zip
+          gh release download v159.0-beta.48 \
+            --repo daijro/camoucat \
+            --pattern "camoucat-159.0-beta.48-lin.x86_64.zip" \
+            --dir /tmp
+          unzip -q -o /tmp/camoucat-159.0-beta.48-lin.x86_64.zip -d ~/.cache/camoucat
+          rm -f /tmp/camoucat-159.0-beta.48-lin.x86_64.zip
           printf '{"version":"159.0","release":"beta.48"}\n' > ~/.cache/camoucat/version.json
           ls -la ~/.cache/camoucat
 
