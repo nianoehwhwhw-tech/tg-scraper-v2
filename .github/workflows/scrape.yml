@@ -80,16 +80,13 @@ jobs:
 
       - name: Fetch Camoufox browser (no-op kung naka-cache)
         if: steps.cache-camoucat.outputs.cache-hit != 'true'
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           mkdir -p ~/.cache/camoucat
-          curl -fL -H "Authorization: Bearer $GITHUB_TOKEN" \
-            "https://github.com" \
-            -o /tmp/camoucat.zip
+          curl -fL "https://github.com" -o /tmp/camoucat.zip
           unzip -q -o /tmp/camoucat.zip -d ~/.cache/camoucat
           rm -f /tmp/camoucat.zip
-          python -m camoufox fetch
+          printf '{"version":"159.0","release":"beta.48"}\n' > ~/.cache/camoucat/version.json
+          ls -la ~/.cache/camoucat
 
       - name: Run scraper
         env:
