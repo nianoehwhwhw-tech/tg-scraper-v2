@@ -28,6 +28,8 @@ import requests
 import yaml
 from PIL import Image, ImageDraw, ImageFont
 
+from cf_bypass import CloudflareGuard
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 STATE_DIR = os.path.join(HERE, "state")
 STATE_DB = os.path.join(STATE_DIR, "posts.db")
@@ -38,6 +40,9 @@ UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
 
 HTTP = requests.Session()
 HTTP.headers.update({"User-Agent": UA, "Accept-Language": "en-US,en;q=0.9"})
+
+# site name -> CloudflareGuard (para sa mga site na may `cloudflare: true` sa config)
+SITE_GUARDS = {}
 
 FONT_CANDIDATES = [
     "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
@@ -95,9 +100,37 @@ def now_iso():
 # config / db
 # --------------------------------------------------------------------------
 
+def _env_int(name, default):
+    raw = (os.environ.get(name) or "").strip()
+    if not raw:
+        return default
+    try:
+        return int(raw)
+    except ValueError:
+        return default
+
+
+def only_sites():
+    """ONLY_SITES=site1,site2 -> para sa testing o pag-target lang ng ilang site."""
+    raw = (os.environ.get("ONLY_SITES") or "").strip()
+    return {x.strip().lower() for x in raw.split(",") if x.strip()}
+
+
 def load_config():
     with open(os.path.join(HERE, "config.yaml"), encoding="utf-8") as f:
-        return yaml.safe_load(f) or {}
+        cfg = yaml.safe_load(f) or {}
+    # env overrides (pang-test sa GitHub Actions / lokal)
+    run = cfg.setdefault("run", {}) or {}
+    media = cfg.setdefault("media", {}) or {}
+    if (os.environ.get("MAX_POSTS_PER_RUN") or "").strip():
+        run["max_posts_per_run"] = _env_int("MAX_POSTS_PER_RUN", run.get("max_posts_per_run", 3))
+    if (os.environ.get("MAX_VIDEOS_PER_POST") or "").strip():
+        media["max_videos_per_post"] = _env_int("MAX_VIDEOS_PER_POST", media.get("max_videos_per_post", 10))
+    if (os.environ.get("MAX_IMAGES_PER_POST") or "").strip():
+        media["max_images_per_post"] = _env_int("MAX_IMAGES_PER_POST", media.get("max_images_per_post", 20))
+    if (os.environ.get("TIME_BUDGET_MINUTES") or "").strip():
+        run["time_budget_minutes"] = _env_int("TIME_BUDGET_MINUTES", run.get("time_budget_minutes", 40))
+    return cfg
 
 
 def is_dry(cfg):
@@ -152,15 +185,83 @@ def count_pending(conn):
 
 
 # --------------------------------------------------------------------------
+# sites / Cloudflare
+# --------------------------------------------------------------------------
+
+def site_cfg(cfg, name):
+    for s in cfg.get("sites") or []:
+        if s.get("name") == name:
+            return s
+    return {"name": name, "base_url": ""}
+
+
+def is_wp(site):
+    return (site.get("type") or "").strip().lower() in ("wordpress", "wp")
+
+
+def is_cf(site):
+    return bool(site.get("cloudflare"))
+
+
+def setup_guards(cfg):
+    SITE_GUARDS.clear()
+    for s in cfg.get("sites") or []:
+        if is_cf(s):
+            base = (s.get("base_url") or "").rstrip("/")
+            if base:
+                SITE_GUARDS[s.get("name")] = CloudflareGuard(base, log=log)
+
+
+def http_get(url, **kwargs):
+    """GET na dumadaan sa CloudflareGuard kung saklaw ng isang CF site."""
+    for g in SITE_GUARDS.values():
+        if g.matches(url):
+            return g.get(url, **kwargs)
+    return HTTP.get(url, **kwargs)
+
+
+def is_guarded(url):
+    """True kung sakop ng CloudflareGuard ang URL (cf_clearance ang kailangan)."""
+    return any(g.matches(url) for g in SITE_GUARDS.values())
+
+
+# --------------------------------------------------------------------------
 # discovery
 # --------------------------------------------------------------------------
 
 def api_list(base, page):
-    r = HTTP.get(f"{base}/api/posts?page={page}",
+    r = http_get(f"{base}/api/posts?page={page}",
                  headers={"Accept": "application/json"}, timeout=40)
     r.raise_for_status()
     d = (r.json() or {}).get("data") or {}
     return d.get("videos") or [], d.get("pagination") or {}
+
+
+def wp_list(base, page, per_page=100):
+    """WordPress REST: /wp-json/wp/v2/posts?per_page=100&page=N."""
+    r = http_get(f"{base}/wp-json/wp/v2/posts",
+                 params={"per_page": per_page, "page": page,
+                         "_fields": "id,date,slug,link,title"},
+                 headers={"Accept": "application/json"}, timeout=60)
+    if r.status_code == 400:
+        # rest_post_invalid_page_number — lumampas na sa huling page
+        return [], {"totalPages": max(1, page - 1)}
+    r.raise_for_status()
+    items = r.json() or []
+    total = int(r.headers.get("X-WP-TotalPages") or 0)
+    if not total:
+        total = page if len(items) >= per_page else max(1, page - 1)
+    return items, {"totalPages": total}
+
+
+def site_list(site, base, page):
+    if is_wp(site):
+        return wp_list(base, page)
+    return api_list(base, page)
+
+
+def clean_text(s):
+    return html_mod.unescape(re.sub(r"<[^>]+>", "", s or "")).strip()
 
 
 def enqueue(conn, site_name, base, items):
@@ -170,11 +271,16 @@ def enqueue(conn, site_name, base, items):
         pid = it.get("id")
         if not isinstance(pid, int):
             continue
-        model = it.get("primaryModelSlug") or it.get("slug") or ""
-        slug = it.get("slug") or ""
-        url = f"{base}/{model}/post/{slug}" if (model and slug) else base
-        title = (it.get("title") or "").strip()
+        raw_title = it.get("title")
+        if isinstance(raw_title, dict):
+            raw_title = raw_title.get("rendered") or raw_title.get("raw") or ""
+        title = clean_text(str(raw_title or ""))
         date = it.get("date") or ""
+        url = (it.get("link") or "").strip()
+        if not url:
+            model = it.get("primaryModelSlug") or it.get("slug") or ""
+            slug = it.get("slug") or ""
+            url = f"{base}/{model}/post/{slug}" if (model and slug) else base
         cur = conn.execute(
             "INSERT OR IGNORE INTO posts(site, post_id, url, title, date, status, discovered_at) "
             "VALUES(?,?,?,?,?, 'pending', ?)",
@@ -192,7 +298,7 @@ def discover(conn, site, cfg):
 
     added = 0
     # page 1 = pinakabagong posts (palaging sini-scan)
-    vids, pg = api_list(base, 1)
+    vids, pg = site_list(site, base, 1)
     added += enqueue(conn, name, base, vids)
     total_pages = int(pg.get("totalPages") or 0)
 
@@ -205,7 +311,7 @@ def discover(conn, site, cfg):
                 page = 2
             if count_pending(conn) >= queue_limit:
                 break
-            v2, _p2 = api_list(base, page)
+            v2, _p2 = site_list(site, base, page)
             added += enqueue(conn, name, base, v2)
             page += 1
         if not is_dry(cfg):
@@ -235,7 +341,7 @@ def download(url, dst, referer=None):
     headers = {}
     if referer:
         headers["Referer"] = referer
-    with HTTP.get(url, headers=headers, stream=True, timeout=120) as r:
+    with http_get(url, headers=headers, stream=True, timeout=120) as r:
         r.raise_for_status()
         with open(dst, "wb") as f:
             for chunk in r.iter_content(1 << 16):
@@ -329,7 +435,7 @@ def resolve_video_url(embed):
 
         html = ""
         try:
-            r = HTTP.get(embed, timeout=30)
+            r = http_get(embed, timeout=30)
             if r.ok:
                 html = r.text
         except Exception:
@@ -376,9 +482,12 @@ def ffprobe_ok(path):
 def make_video(url, dst, wm, cfg, referer=None):
     m = cfg.get("media") or {}
     font = find_font(cfg)
-    cmd = ["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-user_agent", UA]
-    if referer:
-        cmd += ["-referer", referer]
+    cmd = ["ffmpeg", "-hide_banner", "-loglevel", "error", "-y"]
+    if str(url).lower().startswith(("http://", "https://")):
+        # lokal na file (na-download via CF guard) -> hindi kailangan ang UA/referer
+        cmd += ["-user_agent", UA]
+        if referer:
+            cmd += ["-referer", referer]
     cmd += ["-i", url]
     max_s = int(m.get("max_video_seconds") or 0)
     if max_s > 0:
@@ -420,7 +529,21 @@ def fetch_videos(cfg, base, detail, tmp, prefix):
                 log(f"  video {i + 1}: walang manifest ({eu[:80]})")
                 continue
             dst = os.path.join(tmp, f"{prefix}_{len(out) + 1:02d}.mp4")
-            if make_video(man, dst, wm, cfg, referer=eu) and os.path.getsize(dst) > 2048:
+            src_input, src_file = man, None
+            if man.lower().startswith("http") and is_guarded(man):
+                # ffmpeg ay walang cf_clearance -> i-download muna gamit ang guarded session
+                src_file = os.path.join(tmp, f"{prefix}_src_{i + 1:02d}.mp4")
+                download(man, src_file, referer=base + "/")
+                src_input = src_file
+            try:
+                ok = make_video(src_input, dst, wm, cfg, referer=None if src_file else eu)
+            finally:
+                if src_file:
+                    try:
+                        os.remove(src_file)
+                    except OSError:
+                        pass
+            if ok and os.path.getsize(dst) > 2048:
                 out.append(dst)
             else:
                 log(f"  video {i + 1}: invalid output ({man[:80]})")
@@ -433,6 +556,27 @@ def fetch_videos(cfg, base, detail, tmp, prefix):
 # Telegram sending
 # --------------------------------------------------------------------------
 
+async def resolve_chat(client, chat):
+    """Ang StringSession ay walang entity cache, kaya ang numeric ID ay hinahanap sa dialogs."""
+    try:
+        return await client.get_input_entity(chat)
+    except (ValueError, TypeError):
+        pass
+    target = chat if isinstance(chat, int) else None
+    want = "" if target is not None else str(chat).strip().lstrip("@").lower()
+    async for d in client.iter_dialogs():
+        if target is not None and d.id == target:
+            return d.entity
+        if target is None and want:
+            uname = (getattr(d.entity, "username", None) or "").lower()
+            if uname == want or str(d.name or "").strip().lower() == want:
+                return d.entity
+    raise ValueError(
+        f"Hindi nakita ang chat {chat!r} sa dialogs ng account. "
+        "Para sa channel o supergroup, gamitin ang -100... na ID (hal. -1001234567890) "
+        "o ang @username ng channel.")
+
+
 async def connect_telegram(cfg):
     from telethon import TelegramClient
     from telethon.sessions import StringSession
@@ -440,16 +584,24 @@ async def connect_telegram(cfg):
     api_id = os.environ.get("TG_API_ID", "").strip()
     api_hash = os.environ.get("TG_API_HASH", "").strip()
     session = os.environ.get("TG_SESSION", "").strip()
-    chat = (os.environ.get("TG_GROUP_ID", "").strip()
+    chat = (os.environ.get("TG_CHAT_ID", "").strip()
+            or os.environ.get("TG_CHANNEL_ID", "").strip()
+            or os.environ.get("TG_GROUP_ID", "").strip()
             or str((cfg.get("telegram") or {}).get("group") or "").strip())
     if not (api_id and api_hash and session and chat):
-        sys.exit("Kulang ang TG_API_ID / TG_API_HASH / TG_SESSION / TG_GROUP_ID.")
+        sys.exit("Kulang ang TG_API_ID / TG_API_HASH / TG_SESSION / TG_CHAT_ID (channel ID o @username).")
     if re.fullmatch(r"-?\d+", chat):
         chat = int(chat)
     client = TelegramClient(StringSession(session), int(api_id), api_hash)
     await client.connect()
     if not await client.is_user_authorized():
         sys.exit("Hindi authorized ang TG_SESSION. Gumawa ulit sa PC gamit ang tools/make_session.py.")
+    try:
+        chat = await resolve_chat(client, chat)
+    except ValueError as e:
+        await client.disconnect()
+        sys.exit(str(e))
+    log(f"[chat] nahanap ang entity ({type(chat).__name__})")
     return client, chat
 
 
@@ -498,8 +650,124 @@ async def tg_send_media(client, chat, paths, kind):
 # main loop
 # --------------------------------------------------------------------------
 
-def fetch_detail(base, pid):
-    r = HTTP.get(f"{base}/api/posts/{pid}", headers={"Accept": "application/json"}, timeout=40)
+# --------------------------------------------------------------------------
+# WordPress REST API (hal. hunkypinoy.tv — Cloudflare-guarded)
+# --------------------------------------------------------------------------
+
+def _srcset_best(tag):
+    """Pinakamalaking larawan mula sa srcset="... 241w, ... 531w"."""
+    m = re.search(r'srcset="([^"]+)"', tag) or re.search(r"srcset='([^']+)'", tag)
+    if not m:
+        return None
+    best, best_w = None, -1
+    for part in m.group(1).split(","):
+        bits = part.strip().split()
+        if not bits:
+            continue
+        w = 0
+        if len(bits) > 1 and bits[-1].endswith("w") and bits[-1][:-1].isdigit():
+            w = int(bits[-1][:-1])
+        if w > best_w:
+            best, best_w = bits[0], w
+    return best
+
+
+def wp_media_url(media):
+    """Largest version ng isang WP attachment (media_details.sizes o source_url)."""
+    md = media.get("media_details") or {}
+    best, best_score = "", -1
+    for v in (md.get("sizes") or {}).values():
+        w = int(v.get("width") or 0)
+        h = int(v.get("height") or 0)
+        if v.get("source_url") and w * h > best_score:
+            best, best_score = v["source_url"], w * h
+    src = media.get("source_url") or ""
+    if src:
+        sw, sh = int(md.get("width") or 0), int(md.get("height") or 0)
+        if not best or sw * sh >= best_score:
+            best = src
+    return best
+
+
+def wp_normalize_post(post):
+    """I-map ang WP post (REST) sa shape na ginagamit ng fetch_images/fetch_videos."""
+    t = post.get("title")
+    if isinstance(t, dict):
+        t = t.get("rendered") or ""
+    title = clean_text(str(t or ""))
+    c = post.get("content")
+    content = (c.get("rendered") if isinstance(c, dict) else (c or "")) or ""
+
+    # videos: <source src=...> at <video src=...>; dedupe sa path (may ?_=N cache-buster)
+    sources, seen_v = [], set()
+    for u in (re.findall(r'<source[^>]+src="([^"]+)"', content)
+              + re.findall(r'<video[^>]+src="([^"]+)"', content)):
+        u = html_mod.unescape(u).strip()
+        if not u.lower().startswith("http"):
+            continue
+        key = urlparse(u)._replace(query="").geturl()
+        if key in seen_v:
+            continue
+        seen_v.add(key)
+        sources.append({"embedUrl": u})
+
+    # images: srcset largest o src; laktawan ang maliliit (icon/emoji)
+    images, seen_i = [], set()
+    for tag in re.findall(r"<img[^>]+>", content):
+        u = _srcset_best(tag)
+        if not u:
+            m = re.search(r'src="([^"]+)"', tag) or re.search(r"src='([^']+)'", tag)
+            u = m.group(1) if m else None
+        if not u:
+            continue
+        u = html_mod.unescape(u).strip()
+        if not u.lower().startswith("http"):
+            continue
+        wm_ = re.search(r'width="(\d+)"', tag)
+        hm_ = re.search(r'height="(\d+)"', tag)
+        if wm_ and hm_ and int(wm_.group(1)) < 60 and int(hm_.group(1)) < 60:
+            continue
+        key = urlparse(u)._replace(query="").geturl()
+        if key in seen_i:
+            continue
+        seen_i.add(key)
+        images.append({"url": u})
+
+    return {
+        "id": post.get("id"),
+        "title": title,
+        "slug": post.get("slug") or "",
+        "link": post.get("link") or "",
+        "primaryModelSlug": "",
+        "images": images,
+        "sources": sources,
+    }
+
+
+def wp_fetch_detail(base, pid):
+    r = http_get(f"{base}/wp-json/wp/v2/posts/{pid}", headers={"Accept": "application/json"}, timeout=60)
+    r.raise_for_status()
+    post = r.json() or {}
+    d = wp_normalize_post(post)
+    fm = post.get("featured_media")
+    if fm:
+        try:
+            r2 = http_get(f"{base}/wp-json/wp/v2/media/{fm}",
+                          params={"_fields": "id,source_url,media_details"},
+                          headers={"Accept": "application/json"}, timeout=40)
+            if r2.ok:
+                u = wp_media_url(r2.json() or {})
+                if u and all(urlparse(x["url"]).path != urlparse(u).path for x in d["images"]):
+                    d["images"].insert(0, {"url": urljoin(base + "/", u)})
+        except Exception as e:
+            log(f"  [wp] featured media {fm} failed: {e}")
+    return d
+
+
+def fetch_detail(site, base, pid):
+    if is_wp(site):
+        return wp_fetch_detail(base, pid)
+    r = http_get(f"{base}/api/posts/{pid}", headers={"Accept": "application/json"}, timeout=40)
     r.raise_for_status()
     return (r.json() or {}).get("data") or {}
 
@@ -514,9 +782,16 @@ def site_base(cfg, name):
 def claim_next(conn, cfg):
     max_posts = int((cfg.get("run") or {}).get("max_posts_per_run", 3))
     conn.execute("UPDATE posts SET status='pending' WHERE status='sending'")
-    rows = conn.execute(
-        "SELECT site, post_id, url, title, date, attempts FROM posts "
-        "WHERE status='pending' ORDER BY date DESC, post_id DESC LIMIT ?", (max_posts,)).fetchall()
+    want = only_sites()
+    sql = ("SELECT site, post_id, url, title, date, attempts FROM posts "
+           "WHERE status='pending'")
+    params = []
+    if want:
+        sql += " AND site IN (%s)" % ",".join("?" for _ in want)
+        params += sorted(want)
+    sql += " ORDER BY date DESC, post_id DESC LIMIT ?"
+    params.append(max_posts)
+    rows = conn.execute(sql, params).fetchall()
     for r in rows:
         conn.execute("UPDATE posts SET status='sending' WHERE site=? AND post_id=?", (r[0], r[1]))
     conn.commit()
@@ -558,12 +833,16 @@ def is_dup_title(conn, title):
 
 async def process_post(cfg, row, base, dry, client, chat):
     site_name, pid, url, title, date, attempts = row
-    d = fetch_detail(base, pid)
+    site = site_cfg(cfg, site_name)
+    d = fetch_detail(site, base, pid)
     title = (d.get("title") or title or "").strip()
-    model = d.get("primaryModelSlug") or ""
-    slug = d.get("slug") or ""
-    if model and slug:
-        url = f"{base}/{model}/post/{slug}"
+    if is_wp(site):
+        url = d.get("link") or url
+    else:
+        model = d.get("primaryModelSlug") or ""
+        slug = d.get("slug") or ""
+        if model and slug:
+            url = f"{base}/{model}/post/{slug}"
 
     prefix = f"{site_name}_{pid}"
     tmp = tempfile.mkdtemp(prefix=f"post_{prefix}_")
@@ -605,9 +884,12 @@ async def run_all(cfg):
     dry = is_dry(cfg)
     budget_min = float((cfg.get("run") or {}).get("time_budget_minutes", 0) or 0)
     start_ts = time.monotonic()
-    log(f"start — dry_run={dry}, sites={len(cfg.get('sites') or [])}")
+    setup_guards(cfg)
+    want = only_sites()
+    sites = [s for s in (cfg.get("sites") or []) if not want or (s.get("name") or "").lower() in want]
+    log(f"start — dry_run={dry}, sites={len(sites)}" + (f" (ONLY_SITES={','.join(sorted(want))})" if want else ""))
 
-    for site in cfg.get("sites") or []:
+    for site in sites:
         try:
             n = discover(conn, site, cfg)
             log(f"[discover] {site.get('name')}: +{n} bago sa queue")
@@ -645,8 +927,8 @@ async def run_all(cfg):
                 log(f"[skip] {site_name}#{pid} duplicate title")
                 continue
             if url and any(url in t for t in recent):
-                mark_sent(conn, site_name, pid, title, note="already in group")
-                log(f"[skip] {site_name}#{pid} nakita na sa group (recent messages)")
+                mark_sent(conn, site_name, pid, title, note="already in chat")
+                log(f"[skip] {site_name}#{pid} nakita na sa chat (recent messages)")
                 continue
             try:
                 ok, final_url = await process_post(cfg, row, base, dry, client, chat)

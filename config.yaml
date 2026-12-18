@@ -3,7 +3,7 @@
 # ============================================================================
 
 telegram:
-  # group id (-100...) o @username. Pwede ring TG_GROUP_ID secret/env.
+  # channel o group: ID (-100...) o @username. Pwede ring TG_CHAT_ID / TG_GROUP_ID secret/env.
   group: ""
   watermark: "TG: @Sulasok_official"
   watermark_link: "https://t.me/Sulasok_official"
@@ -31,7 +31,9 @@ media:
 
 # ============================================================================
 # WEBSITES — magdagdag lang ng name + base_url para dumami ang content.
-# Ang site dapat may /api/posts?page=N at /api/posts/{id} (parehong CMS).
+# Default CMS: may /api/posts?page=N at /api/posts/{id}.
+# WordPress + Cloudflare:  type: wordpress, cloudflare: true
+#   (REST: /wp-json/wp/v2/posts — CF Managed Challenge solved via Camoufox)
 # ============================================================================
 sites:
   - name: kinantot
@@ -52,6 +54,11 @@ sites:
     base_url: https://supektibol.com
   - name: kantotbold
     base_url: https://kantotbold.org
+  # WordPress REST API; Cloudflare Managed Challenge -> Camoufox headless solve
+  - name: hunkypinoy
+    base_url: https://hunkypinoy.tv
+    type: wordpress
+    cloudflare: true
 
 # --- Iba pang sites mula sa SITE_MAP ng worker (kung gagana later) ---
 # 404 / walang posts / ibang CMS nung chineck (Dec 2026), kaya naka-comment
