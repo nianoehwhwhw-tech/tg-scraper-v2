@@ -54,6 +54,23 @@ jobs:
           ffmpeg -version | head -1
           ls -l /usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf
 
+      - name: Setup open-source WARP SOCKS5 proxy (wgcf + wireproxy)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          mkdir -p /tmp/warp && cd /tmp/warp
+          gh release download --repo ViRb3/wgcf --pattern "*linux_amd64"
+          chmod +x wgcf_*_linux_amd64 && mv wgcf_*_linux_amd64 wgcf
+          gh release download --repo pufferffish/wireproxy --pattern "*linux_amd64.tar.gz"
+          tar -xzf wireproxy_*_linux_amd64.tar.gz
+          ./wgcf register --accept-tos
+          ./wgcf generate
+          cp wgcf-profile.conf wireproxy.conf
+          printf "\n[Socks5]\nBindAddress = 127.0.0.1:40000\n" >> wireproxy.conf
+          nohup ./wireproxy -c wireproxy.conf > /tmp/wireproxy.log 2>&1 &
+          sleep 3
+          cat /tmp/wireproxy.log
+
       - name: Install Python deps
         run: pip install -r requirements.txt
 
@@ -101,6 +118,7 @@ jobs:
           TG_SESSION: ${{ secrets.TG_SESSION }}
           TG_CHAT_ID: ${{ secrets.TG_CHAT_ID }}
           TG_GROUP_ID: ${{ secrets.TG_GROUP_ID }}
+          CF_PROXY: "socks5h://127.0.0.1:40000"
           DRY_RUN: ${{ github.event.inputs.dry_run }}
           ONLY_SITES: ${{ github.event.inputs.only_sites }}
           MAX_POSTS_PER_RUN: ${{ github.event.inputs.max_posts }}
