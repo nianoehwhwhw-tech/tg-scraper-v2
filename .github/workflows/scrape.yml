@@ -59,10 +59,11 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           mkdir -p /tmp/warp && cd /tmp/warp
-          gh release download --repo ViRb3/wgcf --pattern "*linux_amd64"
-          chmod +x wgcf_*_linux_amd64 && mv wgcf_*_linux_amd64 wgcf
+          gh release download --repo ViRb3/wgcf --pattern "*linux_amd64*"
+          chmod +x wgcf* && mv wgcf* wgcf
           gh release download --repo pufferffish/wireproxy --pattern "*linux_amd64.tar.gz"
-          tar -xzf wireproxy_*_linux_amd64.tar.gz
+          tar -xzf *.tar.gz
+          chmod +x wireproxy
           ./wgcf register --accept-tos
           ./wgcf generate
           cp wgcf-profile.conf wireproxy.conf
