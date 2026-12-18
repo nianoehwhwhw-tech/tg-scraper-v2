@@ -2,7 +2,7 @@
 """tg-scraper — isang run bawat execution (para sa GitHub Actions cron).
 
 Flow:
-  discover (listing API ng bawat site) -> queue sa SQLite
+  discover (listing API / WP REST / RSS / HTML fallback) -> queue sa SQLite
   -> pick N pending posts (newest first) -> title message -> pictures (PNG)
   -> videos (MP4) -> mark sent.
 
@@ -219,7 +219,7 @@ def api_list(base, page):
     return d.get("videos") or [], d.get("pagination") or {}
 
 
-def _parse_rss_items(xml_text, base):
+def _parse_rss_items(xml_text):
     items = []
     try:
         root = ET.fromstring(xml_text)
@@ -229,13 +229,89 @@ def _parse_rss_items(xml_text, base):
         title = (item.findtext("title") or "").strip()
         link = (item.findtext("link") or "").strip()
         pub_date = (item.findtext("pubDate") or "").strip()
-        pid = int(hashlib.sha1((link or title or str(idx)).encode("utf-8")).hexdigest()[:8], 16)
-        items.append({"id": pid, "title": title, "link": link, "date": pub_date, "slug": ""})
+        if not link:
+            continue
+        pid = int(hashlib.sha1(link.encode("utf-8")).hexdigest()[:8], 16)
+        slug = urlparse(link).path.strip("/").split("/")[-1]
+        items.append({"id": pid, "title": title, "link": link, "date": pub_date, "slug": slug})
     return items
 
 
+def _parse_html_listing(html_text, base):
+    items = []
+    seen = set()
+    host = (urlparse(base).hostname or "").lower()
+    for m in re.finditer(r'href=["\']([^"\']+)["\']', html_text or "", re.I):
+        href = html_mod.unescape(m.group(1)).strip()
+        full = urljoin(base + "/", href)
+        p = urlparse(full)
+        if p.netloc.lower() != host:
+            continue
+        path = p.path.rstrip("/")
+        if not path or path in ("/feed", "/wp-login.php", "/wp-admin", "/xmlrpc.php"):
+            continue
+        if any(k in path.lower() for k in ("/category/", "/tag/", "/page/", "/author/", "/wp-content/")):
+            continue
+        if not re.search(r"/[a-z0-9-]+-[a-z0-9-]+", path.lower()):
+            continue
+        clean_url = p._replace(query="", fragment="").geturl()
+        if clean_url in seen:
+            continue
+        seen.add(clean_url)
+        pid = int(hashlib.sha1(clean_url.encode("utf-8")).hexdigest()[:8], 16)
+        slug = path.split("/")[-1]
+        title = slug.replace("-", " ").strip().title()
+        items.append({"id": pid, "title": title, "link": clean_url, "date": "", "slug": slug})
+        if len(items) >= 50:
+            break
+    return items
+
+
+def _fetch_html_via_guard(base, url):
+    for g in SITE_GUARDS.values():
+        if g.matches(base) or g.matches(url):
+            try:
+                res = g.browser_fetch_text(url, accept="text/html,application/xhtml+xml,*/*")
+                if res.get("status") == 200:
+                    return res.get("text") or ""
+            except Exception as e:
+                log(f"  [wp] browser html fetch err ({url[:80]}): {e}")
+    try:
+        r = http_get(url, headers={"Accept": "text/html,*/*", "Referer": base + "/"}, timeout=45)
+        return r.text if r.ok else ""
+    except Exception:
+        return ""
+
+
+def _wp_fallback_discover(base, guard=None):
+    if guard:
+        feed_res = guard.browser_fetch_text(f"{base}/feed/", accept="application/rss+xml, application/xml, text/xml")
+        if feed_res.get("status") == 200:
+            rss_items = _parse_rss_items(feed_res.get("text") or "")
+            if rss_items:
+                log(f"  [wp] /feed/ fallback ok ({len(rss_items)} items)")
+                return rss_items, {"totalPages": 1}
+        html_text = _fetch_html_via_guard(base, base + "/")
+    else:
+        r_feed = http_get(f"{base}/feed/", headers={"Accept": "application/rss+xml,application/xml,*/*"}, timeout=30)
+        if r_feed.ok:
+            rss_items = _parse_rss_items(r_feed.text or "")
+            if rss_items:
+                log(f"  [wp] /feed/ fallback ok ({len(rss_items)} items)")
+                return rss_items, {"totalPages": 1}
+        html_text = _fetch_html_via_guard(base, base + "/")
+
+    html_items = _parse_html_listing(html_text, base)
+    if html_items:
+        log(f"  [wp] HTML listing fallback ok ({len(html_items)} items)")
+        return html_items, {"totalPages": 1}
+
+    log(f"  [wp] naka-block ang /wp-json/, /feed/, at HTML listing sa {base}")
+    return [], {"totalPages": 1}
+
+
 def wp_list(base, page, per_page=100):
-    """WordPress REST: /wp-json/wp/v2/posts?per_page=100&page=N with 403 safe fallback."""
+    """WordPress REST: /wp-json/wp/v2/posts?per_page=100&page=N with RSS/HTML fallback."""
     url = f"{base}/wp-json/wp/v2/posts"
     params = {"per_page": per_page, "page": page, "_fields": "id,date,slug,link,title"}
     headers = {"Accept": "application/json", "Referer": base + "/"}
@@ -243,25 +319,20 @@ def wp_list(base, page, per_page=100):
     if r.status_code == 400:
         return [], {"totalPages": max(1, page - 1)}
     if r.status_code == 403:
-        for g in SITE_GUARDS.values():
-            if g.matches(url):
-                log(f"  [wp] 403 sa requests -> fallback sa Camoufox in-page fetch (page {page})")
-                full_url = f"{url}?per_page={per_page}&page={page}&_fields=id,date,slug,link,title"
-                status, items, total = g.browser_fetch_json(full_url)
-                if status == 400:
-                    return [], {"totalPages": max(1, page - 1)}
-                if status == 200:
-                    if not total:
-                        total = page if len(items) >= per_page else max(1, page - 1)
-                    return items, {"totalPages": total}
-                log(f"  [wp] REST 403 pa rin sa browser -> sinusubukan ang /feed/ fallback")
-                feed_res = g.browser_fetch_text(f"{base}/feed/", accept="application/rss+xml, application/xml, text/xml")
-                if feed_res.get("status") == 200:
-                    rss_items = _parse_rss_items(feed_res.get("text") or "", base)
-                    if rss_items:
-                        return rss_items, {"totalPages": 1}
-                log(f"  [wp] naka-block ang /wp-json/ at /feed/ sa {base}; nilalaktawan ang REST discover")
-                return [], {"totalPages": 1}
+        guard = next((g for g in SITE_GUARDS.values() if g.matches(url)), None)
+        if guard:
+            log(f"  [wp] 403 sa requests -> fallback sa Camoufox in-page fetch (page {page})")
+            full_url = f"{url}?per_page={per_page}&page={page}&_fields=id,date,slug,link,title"
+            status, items, total = guard.browser_fetch_json(full_url)
+            if status == 400:
+                return [], {"totalPages": max(1, page - 1)}
+            if status == 200:
+                if not total:
+                    total = page if len(items) >= per_page else max(1, page - 1)
+                return items, {"totalPages": total}
+        if page == 1:
+            return _wp_fallback_discover(base, guard=guard)
+        return [], {"totalPages": 1}
     r.raise_for_status()
     items = r.json() or []
     total = int(r.headers.get("X-WP-TotalPages") or 0)
@@ -661,7 +732,7 @@ async def tg_send_media(client, chat, paths, kind):
 
 
 def _srcset_best(tag):
-    m = re.search(r'srcset="([^"]+)"', tag) or re.search(r"srcset='([^']+)'", tag)
+    m = re.search(r'srcset=["\']([^"\']+)["\']', tag, re.I)
     if not m:
         return None
     best, best_w = None, -1
@@ -703,8 +774,9 @@ def wp_normalize_post(post):
 
     sources, seen_v = [], set()
     for u in (
-        re.findall(r'<source[^>]+src="([^"]+)"', content)
-        + re.findall(r'<video[^>]+src="([^"]+)"', content)
+        re.findall(r'<source[^>]+src=["\']([^"\']+)["\']', content, re.I)
+        + re.findall(r'<video[^>]+src=["\']([^"\']+)["\']', content, re.I)
+        + re.findall(r'<iframe[^>]+src=["\']([^"\']+)["\']', content, re.I)
     ):
         u = html_mod.unescape(u).strip()
         if not u.lower().startswith("http"):
@@ -716,18 +788,18 @@ def wp_normalize_post(post):
         sources.append({"embedUrl": u})
 
     images, seen_i = [], set()
-    for tag in re.findall(r"<img[^>]+>", content):
+    for tag in re.findall(r"<img[^>]+>", content, re.I):
         u = _srcset_best(tag)
         if not u:
-            m = re.search(r'src="([^"]+)"', tag) or re.search(r"src='([^']+)'", tag)
+            m = re.search(r'(?:data-src|src)=["\']([^"\']+)["\']', tag, re.I)
             u = m.group(1) if m else None
         if not u:
             continue
         u = html_mod.unescape(u).strip()
         if not u.lower().startswith("http"):
             continue
-        wm_ = re.search(r'width="(\d+)"', tag)
-        hm_ = re.search(r'height="(\d+)"', tag)
+        wm_ = re.search(r'width=["\']?(\d+)', tag, re.I)
+        hm_ = re.search(r'height=["\']?(\d+)', tag, re.I)
         if wm_ and hm_ and int(wm_.group(1)) < 60 and int(hm_.group(1)) < 60:
             continue
         key = urlparse(u)._replace(query="").geturl()
@@ -747,8 +819,26 @@ def wp_normalize_post(post):
     }
 
 
-def wp_fetch_detail(base, pid):
+def wp_fetch_detail_html(base, url, pid=None):
+    html_text = _fetch_html_via_guard(base, url)
+    title_m = re.search(r"<title[^>]*>(.*?)</title>", html_text, re.S | re.I)
+    title = clean_text(title_m.group(1)) if title_m else ""
+    title = re.sub(r"\s*[-|–]\s*hunkypinoy.*$", "", title, flags=re.I).strip()
+    post_obj = {
+        "id": pid if isinstance(pid, int) else int(hashlib.sha1(url.encode("utf-8")).hexdigest()[:8], 16),
+        "title": title,
+        "slug": urlparse(url).path.strip("/").split("/")[-1],
+        "link": url,
+        "content": html_text,
+    }
+    return wp_normalize_post(post_obj)
+
+
+def wp_fetch_detail(base, pid, url=""):
     r = http_get(f"{base}/wp-json/wp/v2/posts/{pid}", headers={"Accept": "application/json"}, timeout=60)
+    if r.status_code == 403 and url:
+        log(f"  [wp] detail #{pid} 403 -> HTML fallback ({url[:80]})")
+        return wp_fetch_detail_html(base, url, pid=pid)
     r.raise_for_status()
     post = r.json() or {}
     d = wp_normalize_post(post)
@@ -770,9 +860,9 @@ def wp_fetch_detail(base, pid):
     return d
 
 
-def fetch_detail(site, base, pid):
+def fetch_detail(site, base, pid, url=""):
     if is_wp(site):
-        return wp_fetch_detail(base, pid)
+        return wp_fetch_detail(base, pid, url=url)
     r = http_get(f"{base}/api/posts/{pid}", headers={"Accept": "application/json"}, timeout=40)
     r.raise_for_status()
     return (r.json() or {}).get("data") or {}
@@ -847,7 +937,7 @@ def is_dup_title(conn, title):
 async def process_post(cfg, row, base, dry, client, chat):
     site_name, pid, url, title, date, attempts = row
     site = site_cfg(cfg, site_name)
-    d = fetch_detail(site, base, pid)
+    d = fetch_detail(site, base, pid, url=url or "")
     title = (d.get("title") or title or "").strip()
     if is_wp(site):
         url = d.get("link") or url
