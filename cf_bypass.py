@@ -72,7 +72,7 @@ class CloudflareGuard:
             humanize=True,
             locale="en-US",
             disable_coop=True,
-            geoip=bool(self.proxy_url),
+            geoip=False,
         )
         if self.proxy_url:
             camou_kwargs["proxy"] = {"server": self.proxy_url}
