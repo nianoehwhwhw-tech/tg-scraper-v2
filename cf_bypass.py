@@ -41,25 +41,27 @@ class CloudflareGuard:
         self.ttl = ttl
         self.max_wait = max_wait
         self.proxy_url = (os.getenv("CF_PROXY") or "").strip()
-        self.session = requests.Session()
-        if self.proxy_url:
-            self.session.proxies.update({
-                "http": self.proxy_url,
-                "https": self.proxy_url,
-            })
-        self.session.headers.update({
-            "Accept": "application/json, text/plain, */*",
-            "Accept-Language": "en-US,en;q=0.9",
-        })
+        self.session = self._make_session(self.proxy_url)
         self.ua = ""
         self.solved_at = 0.0
         self._lock = threading.Lock()
+
+    @staticmethod
+    def _make_session(proxy_url):
+        s = requests.Session()
+        if proxy_url:
+            s.proxies.update({"http": proxy_url, "https": proxy_url})
+        s.headers.update({
+            "Accept": "application/json, text/plain, */*",
+            "Accept-Language": "en-US,en;q=0.9",
+        })
+        return s
 
     def matches(self, url):
         h = (urlparse(url).hostname or "").lower()
         return bool(h) and (h == self.host or h.endswith("." + self.host))
 
-    def _browser_solve(self):
+    def _run_camoufox(self, proxy_url):
         warnings.filterwarnings("ignore")
         from camoufox.sync_api import Camoufox
 
@@ -74,12 +76,14 @@ class CloudflareGuard:
             disable_coop=True,
             geoip=False,
         )
-        if self.proxy_url:
-            camou_kwargs["proxy"] = {"server": self.proxy_url}
+        if proxy_url:
+            # Firefox/Playwright uses socks5:// (DNS is automatically proxied for SOCKS5)
+            ff_proxy = proxy_url.replace("socks5h://", "socks5://")
+            camou_kwargs["proxy"] = {"server": ff_proxy}
 
         with Camoufox(**camou_kwargs) as browser:
             page = browser.new_page()
-            resp = page.goto(self.base_url + "/", wait_until="domcontentloaded", timeout=90000)
+            resp = page.goto(self.base_url + "/", wait_until="domcontentloaded", timeout=60000)
             self.log(f"  [cf] homepage goto: status={getattr(resp, 'status', '?')} url={page.url[:90]}")
 
             ok = False
@@ -117,6 +121,19 @@ class CloudflareGuard:
             raise RuntimeError(
                 f"CF challenge timeout pagkatapos ng {int(time.time() - t0)}s: {txt[:140]!r}")
         return ua, cookies
+
+    def _browser_solve(self):
+        if self.proxy_url:
+            try:
+                return self._run_camoufox(self.proxy_url)
+            except Exception as e:
+                if "NS_ERROR_" in str(e) or "ERR_PROXY" in str(e) or "ERR_SOCKS" in str(e):
+                    self.log(f"  [cf] proxy failed ({e}), fallback sa direct connection...")
+                    self.proxy_url = ""
+                    self.session = self._make_session("")
+                else:
+                    raise
+        return self._run_camoufox("")
 
     @staticmethod
     def _try_click_checkbox(page):
