@@ -72,13 +72,24 @@ jobs:
           fi
 
       - name: Cache Camoufox browser (headless Firefox)
+        id: cache-camoucat
         uses: actions/cache@v4
         with:
           path: ~/.cache/camoucat
           key: camoucat-${{ runner.os }}-0.5.12-159.0-beta.48
 
       - name: Fetch Camoufox browser (no-op kung naka-cache)
-        run: python -m camoufox fetch
+        if: steps.cache-camoucat.outputs.cache-hit != 'true'
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          mkdir -p ~/.cache/camoucat
+          curl -fL -H "Authorization: Bearer $GITHUB_TOKEN" \
+            "https://github.com" \
+            -o /tmp/camoucat.zip
+          unzip -q -o /tmp/camoucat.zip -d ~/.cache/camoucat
+          rm -f /tmp/camoucat.zip
+          python -m camoufox fetch
 
       - name: Run scraper
         env:
@@ -98,7 +109,7 @@ jobs:
         run: |
           if [ ! -f state/posts.db ]; then echo "walang posts.db (hindi pa natakbo)"; exit 0; fi
           git config user.name "tg-scraper-bot"
-          git config user.email "actions@users.noreply.github.com"
+          git config user.email "actions@github.com"
           git add -f state/posts.db
           if git diff --cached --quiet; then echo "walang state change"; exit 0; fi
           git commit -m "state: $(date -u +%FT%TZ)"
