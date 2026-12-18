@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import concurrent.futures
+import json
 import os
 import sys
 import threading
@@ -18,11 +19,6 @@ BLOCK_MARKERS = (
     "error 1009",
     "access denied",
 )
-
-
-def _looks_like_json(txt):
-    s = (txt or "").lstrip()
-    return s.startswith("[") or s.startswith("{")
 
 
 def _looks_blocked(txt):
@@ -44,7 +40,9 @@ class CloudflareGuard:
         self.session = self._make_session(self.proxy_url)
         self.ua = ""
         self.solved_at = 0.0
+        self.api_blocked = False
         self._lock = threading.Lock()
+        self._resolve_attempts = 0
 
     @staticmethod
     def _make_session(proxy_url):
@@ -61,14 +59,9 @@ class CloudflareGuard:
         h = (urlparse(url).hostname or "").lower()
         return bool(h) and (h == self.host or h.endswith("." + self.host))
 
-    def _run_camoufox(self, proxy_url):
-        warnings.filterwarnings("ignore")
-        from camoufox.sync_api import Camoufox
-
-        t0 = time.time()
-        txt = ""
+    def _camou_kwargs(self, proxy_url):
         headless_mode = "virtual" if sys.platform.startswith("linux") else True
-        camou_kwargs = dict(
+        kwargs = dict(
             headless=headless_mode,
             telemetry=False,
             humanize=True,
@@ -78,9 +71,16 @@ class CloudflareGuard:
         )
         if proxy_url:
             ff_proxy = proxy_url.replace("socks5h://", "socks5://")
-            camou_kwargs["proxy"] = {"server": ff_proxy}
+            kwargs["proxy"] = {"server": ff_proxy}
+        return kwargs
 
-        with Camoufox(**camou_kwargs) as browser:
+    def _run_camoufox(self, proxy_url):
+        warnings.filterwarnings("ignore")
+        from camoufox.sync_api import Camoufox
+
+        t0 = time.time()
+        txt = ""
+        with Camoufox(**self._camou_kwargs(proxy_url)) as browser:
             page = browser.new_page()
             resp = page.goto(self.base_url + "/", wait_until="domcontentloaded", timeout=60000)
             self.log(f"  [cf] homepage goto: status={getattr(resp, 'status', '?')} url={page.url[:90]}")
@@ -109,7 +109,6 @@ class CloudflareGuard:
                     or "verify you are human" in txt.lower()
                 )
 
-                # Kapag lumipas na ang CF challenge sa homepage (may cf_clearance o loaded na ang site)
                 if has_cf or (not is_cf_page and len(txt.strip()) > 100):
                     if not api_tested:
                         api_tested = True
@@ -121,7 +120,10 @@ class CloudflareGuard:
                                 }""",
                                 self.solve_url,
                             )
-                            self.log(f"  [cf] in-page api check: status={api_res.get('status')}")
+                            status = api_res.get("status")
+                            self.log(f"  [cf] in-page api check: status={status}")
+                            if status == 403:
+                                self.api_blocked = True
                         except Exception as e:
                             self.log(f"  [cf] in-page api check err: {e}")
                     ok = True
@@ -134,7 +136,8 @@ class CloudflareGuard:
             cookies = page.context.cookies()
         if not ok:
             raise RuntimeError(
-                f"CF challenge timeout pagkatapos ng {int(time.time() - t0)}s: {txt[:140]!r}")
+                f"CF challenge timeout pagkatapos ng {int(time.time() - t0)}s: {txt[:140]!r}"
+            )
         return ua, cookies
 
     def _browser_solve(self):
@@ -152,7 +155,6 @@ class CloudflareGuard:
 
     @staticmethod
     def _try_click_checkbox(page):
-        """Kung may 'Verify you are human' checkbox sa Turnstile iframe, i-click."""
         try:
             for selector in (
                 "iframe[src*='cloudflare.com']",
@@ -176,9 +178,13 @@ class CloudflareGuard:
             fresh = self.ua and self.solved_at and (time.time() - self.solved_at) < self.ttl
             if fresh and not force:
                 return
+            if force and self._resolve_attempts >= 1:
+                self.log("[cf] naabot na ang max re-solve limit (1) -> hindi na magre-re-solve")
+                return
             if self.solved_at:
                 self.log("[cf] cf_clearance expired o na-challenge ulit -> re-solve")
             t0 = time.time()
+            self._resolve_attempts += 1
             with concurrent.futures.ThreadPoolExecutor(max_workers=1) as ex:
                 ua, cookies = ex.submit(self._browser_solve).result()
             self.ua = ua
@@ -194,15 +200,18 @@ class CloudflareGuard:
                     self.session.cookies.set(
                         c["name"], c.get("value", ""),
                         domain=c.get("domain") or self.host,
-                        path=c.get("path") or "/")
+                        path=c.get("path") or "/",
+                    )
                     kept += 1
                 except Exception:
                     pass
             self.session.headers["User-Agent"] = ua
             self.solved_at = time.time()
             has_cf = any(c.name == "cf_clearance" for c in self.session.cookies)
-            self.log(f"[cf] solved in {int(time.time() - t0)}s — {kept} cookies, "
-                     f"cf_clearance={has_cf}, UA={ua[:64]}...")
+            self.log(
+                f"[cf] solved in {int(time.time() - t0)}s — {kept} cookies, "
+                f"cf_clearance={has_cf}, UA={ua[:64]}..."
+            )
 
     @staticmethod
     def _is_challenge(resp, stream=False):
@@ -215,14 +224,19 @@ class CloudflareGuard:
                     body = (resp.text or "")[:4000].lower()
                 except Exception:
                     return False
-                return ("just a moment" in body or "cloudflare.com" in body
-                        or "verify you are human" in body)
+                return (
+                    "just a moment" in body
+                    or "cloudflare.com" in body
+                    or "verify you are human" in body
+                )
         return False
 
     def request(self, method, url, **kwargs):
         self.ensure()
         resp = self.session.request(method, url, **kwargs)
-        if self._is_challenge(resp, kwargs.get("stream", False)):
+        if "/wp-json/" in url and resp.status_code == 403 and self.api_blocked:
+            return resp
+        if self._is_challenge(resp, kwargs.get("stream", False)) and self._resolve_attempts < 2:
             self.log(f"[cf] {resp.status_code} challenge sa {url[:90]} -> re-solve")
             try:
                 resp.close()
@@ -234,3 +248,59 @@ class CloudflareGuard:
 
     def get(self, url, **kwargs):
         return self.request("GET", url, **kwargs)
+
+    def browser_fetch_text(self, url, accept="application/json, text/plain, */*"):
+        """Kunin ang response gamit mismo ang in-page fetch() ng Camoufox."""
+        warnings.filterwarnings("ignore")
+        from camoufox.sync_api import Camoufox
+
+        with Camoufox(**self._camou_kwargs(self.proxy_url)) as browser:
+            page = browser.new_page()
+            page.goto(self.base_url + "/", wait_until="domcontentloaded", timeout=60000)
+            t0 = time.time()
+            clicks = 0
+            while time.time() - t0 < self.max_wait:
+                time.sleep(3)
+                cookies = page.context.cookies()
+                has_cf = any(c.get("name") == "cf_clearance" for c in cookies)
+                try:
+                    txt = page.evaluate("document.body ? document.body.innerText : ''") or ""
+                    title = (page.title() or "").lower()
+                except Exception:
+                    txt, title = "", ""
+                is_cf_page = (
+                    "just a moment" in title
+                    or "security verification" in title
+                    or "verify you are human" in txt.lower()
+                )
+                if has_cf or (not is_cf_page and len(txt.strip()) > 100):
+                    break
+                if clicks < 15:
+                    clicks += self._try_click_checkbox(page)
+
+            res = page.evaluate(
+                """async ({u, acc}) => {
+                    const r = await fetch(u, {
+                        credentials: 'include',
+                        headers: { 'Accept': acc }
+                    });
+                    return {
+                        status: r.status,
+                        totalPages: r.headers.get('X-WP-TotalPages') || '0',
+                        text: await r.text()
+                    };
+                }""",
+                {"u": url, "acc": accept},
+            )
+        return res
+
+    def browser_fetch_json(self, url, timeout=60):
+        """Kunin ang JSON gamit mismo ang in-page fetch() ng Camoufox (same TLS + cf_clearance)."""
+        res = self.browser_fetch_text(url, accept="application/json")
+        if res["status"] == 400:
+            return 400, [], 0
+        if res["status"] == 403:
+            return 403, [], 0
+        if res["status"] != 200:
+            raise RuntimeError(f"in-page fetch HTTP {res['status']}: {res['text'][:200]!r}")
+        return 200, json.loads(res["text"]), int(res.get("totalPages") or 0)
