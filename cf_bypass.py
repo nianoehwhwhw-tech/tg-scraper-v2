@@ -65,7 +65,6 @@ class CloudflareGuard:
 
         t0 = time.time()
         txt = ""
-        # Sa Linux (GitHub Actions), mas nakakalusot sa Turnstile ang "virtual" (Xvfb) kaysa True
         headless_mode = "virtual" if sys.platform.startswith("linux") else True
         camou_kwargs = dict(
             headless=headless_mode,
@@ -80,28 +79,27 @@ class CloudflareGuard:
 
         with Camoufox(**camou_kwargs) as browser:
             page = browser.new_page()
-            # Bisitahin muna ang homepage para ma-trigger nang natural ang CF Turnstile
-            try:
-                page.goto(self.base_url + "/", wait_until="domcontentloaded", timeout=60000)
-            except Exception:
-                pass
+            resp = page.goto(self.base_url + "/", wait_until="domcontentloaded", timeout=90000)
+            self.log(f"  [cf] homepage goto: status={getattr(resp, 'status', '?')} url={page.url[:90]}")
 
             ok = False
             clicks = 0
             while time.time() - t0 < self.max_wait:
                 time.sleep(3)
-                # Subukan kung may cf_clearance na o kung lumipas na ang challenge page
                 cookies = page.context.cookies()
                 has_cf = any(c.get("name") == "cf_clearance" for c in cookies)
-                title = ""
-                try:
-                    title = (page.title() or "").lower()
-                except Exception:
-                    pass
 
-                if has_cf or ("just a moment" not in title and "security verification" not in title and title != ""):
-                    resp = page.goto(self.solve_url, wait_until="domcontentloaded", timeout=60000)
-                    self.log(f"  [cf] browser goto: status={getattr(resp, 'status', '?')} url={page.url[:90]}")
+                try:
+                    txt = page.evaluate("document.body ? document.body.innerText : ''") or ""
+                except Exception:
+                    txt = ""
+
+                if _looks_blocked(txt):
+                    raise RuntimeError(f"Cloudflare block: {txt[:140]!r}")
+
+                if has_cf:
+                    resp2 = page.goto(self.solve_url, wait_until="domcontentloaded", timeout=60000)
+                    self.log(f"  [cf] api goto: status={getattr(resp2, 'status', '?')}")
                     try:
                         txt = page.evaluate("document.body ? document.body.innerText : ''") or ""
                     except Exception:
@@ -110,16 +108,7 @@ class CloudflareGuard:
                         ok = True
                         break
 
-                try:
-                    txt = page.evaluate("document.body ? document.body.innerText : ''") or ""
-                except Exception:
-                    txt = ""
-                if _looks_like_json(txt):
-                    ok = True
-                    break
-                if _looks_blocked(txt):
-                    raise RuntimeError(f"Cloudflare block: {txt[:140]!r}")
-                if clicks < 12:
+                if clicks < 15:
                     clicks += self._try_click_checkbox(page)
 
             ua = page.evaluate("navigator.userAgent")
@@ -134,7 +123,7 @@ class CloudflareGuard:
         """Kung may 'Verify you are human' checkbox sa Turnstile iframe, i-click."""
         try:
             for selector in (
-                "iframe[src*='challenges.cloudflare.com']",
+                "iframe[src*='cloudflare.com']",
                 "iframe[title*='Cloudflare']",
                 "iframe[title*='widget']",
             ):
@@ -144,7 +133,6 @@ class CloudflareGuard:
                 box = iframe.bounding_box()
                 if not box or box["width"] < 20 or box["height"] < 20:
                     continue
-                # I-click ang bandang kaliwa ng widget kung nasaan ang checkbox
                 page.mouse.click(box["x"] + 28, box["y"] + box["height"] / 2)
                 return 1
         except Exception:
@@ -195,7 +183,7 @@ class CloudflareGuard:
                     body = (resp.text or "")[:4000].lower()
                 except Exception:
                     return False
-                return ("just a moment" in body or "challenges.cloudflare.com" in body
+                return ("just a moment" in body or "cloudflare.com" in body
                         or "verify you are human" in body)
         return False
 
