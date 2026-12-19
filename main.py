@@ -754,16 +754,9 @@ def chunks(lst, n):
         yield lst[i:i + n]
 
 
-async def tg_send_title(client, chat, title, url, cfg):
-    tg = cfg.get("telegram") or {}
-    wm = tg.get("watermark", "")
-    link = tg.get("watermark_link") or ""
-    text = f'<b>{html_mod.escape(title or "")}</b>\n<a href="{html_mod.escape(url)}">{html_mod.escape(url)}</a>'
-    if wm:
-        if link:
-            text += f'\n<a href="{html_mod.escape(link)}">{html_mod.escape(wm)}</a>'
-        else:
-            text += f"\n{html_mod.escape(wm)}"
+async def tg_send_title(client, chat, title, url=None, cfg=None):
+    # Title message: title text only (walang link).
+    text = f'<b>{html_mod.escape(title or "")}</b>'
     await client.send_message(chat, text, parse_mode="html", link_preview=False)
 
 
@@ -1014,7 +1007,7 @@ async def process_post(cfg, row, base, dry, client, chat):
             log(f"  [dry-run] saved -> {outdir}")
             return True, url
 
-        await tg_send_title(client, chat, title, url, cfg)
+        await tg_send_title(client, chat, title)
         delay = float((cfg.get("telegram") or {}).get("delay_between_messages", 3) or 0)
         if images:
             await tg_send_media(client, chat, images, "image")
