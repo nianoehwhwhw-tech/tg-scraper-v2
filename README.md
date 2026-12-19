@@ -1,15 +1,16 @@
 # tg-scraper
 
-Telegram auto-poster: kumukuha ng posts sa mga site → pictures (PNG, may watermark) → videos (MP4, may watermark) → ipinopost sa group: **Title → Pictures → Videos**.
+Telegram auto-poster para sa **https://www.hunkypinoy.com/** (WordPress REST API + Bunny Stream videos): kumukuha ng posts → pictures (PNG, may watermark) → videos (MP4, may watermark) → ipinopost sa channel/group: **Title → Pictures → Videos**.
 
 ## Ano ang kaya
 
-- **Watermark**: `TG: @Sulasok_official` sa baba (bottom-center) ng picture at video.
+- **Watermark**: `TG: @Hunkypinoytvv` (link: https://t.me/Hunkypinoytvv) sa baba (bottom-center) ng picture at video, at nasa title message din.
 - **Order per post**: Title message (bold + post link) → pictures (PNG, `force_document=True` para walang Telegram compression) → videos (MP4, streamable).
-- **Automatic**: bawat run, sini-scan ang page 1 ng bawat site, may bagong post → ipopost.
+- **Automatic**: bawat run, sini-scan ang page 1 ng hunkypinoy.com (WP REST `/wp-json/wp/v2/posts`), may bagong post → ipopost.
 - **Old posts**: may backfill cursor na gumagalaw pababa ng pages, dahan-dahan dahil sa `max_posts_per_run` limit (default 3 posts/run) + `delay_between_posts` (25s).
 - **Walang paulit-ulit**: SQLite `state/posts.db` (primary key `site + post_id`), plus duplicate-title check, plus tinitignan ang recent messages sa group (kung nandun na ang URL, skip).
-- **Maraming sites**: 9 sites na kasalukuyang gumagana sa `config.yaml`; magdagdag lang ng `name` + `base_url`.
+- **Iisang site**: `hunkypinoy` lang sa `config.yaml` (`https://www.hunkypinoy.com`, `type: wordpress`). Ang videos ay mula sa Bunny Stream (`player.mediadelivery.net` iframes) → `playlist.m3u8` (AES-128 HLS) → ffmpeg → MP4 na may watermark.
+- **Cloudflare**: `cloudflare: true` — nag-po-probe muna nang direkta; kung may challenge lang, saka mag-so-solve gamit ang Camoufox.
 - **Dry run**: `Actions → Run workflow → dry_run=true` (walang send; hindi nito kinakain ang queue o backfill cursor, kaya safe i-test bago ang tunay na run).
 
 ## Files
@@ -80,12 +81,17 @@ Get-Content C:\temp\tg_tools\session.txt -Raw | Set-Clipboard
 | `media.max_video_seconds` | 0 | 0 = buong video; hal. 300 = 5 min cap |
 | `media.video_crf` | 18 | 18 = visually lossless; 16 = mas mataas |
 
-## Magdagdag ng website
+## Target site
 
 ```yaml
 sites:
-  - name: bagong_site
-    base_url: https://bagong-site.com
+  - name: hunkypinoy
+    base_url: https://www.hunkypinoy.com
+    type: wordpress
+    cloudflare: true
 ```
 
-Dapat may `/api/posts?page=N` at `/api/posts/{id}` ang site (parehong CMS ng mga kasalukuyang naka-list). Ang video CDN mapping ay kusang kinukuha sa JS ng embed player (`garpf.com`, `player2.*`, etc.).
+- **Posts**: WordPress REST API — `/wp-json/wp/v2/posts` at `/wp-json/wp/v2/posts/{id}` (plus `/wp-json/wp/v2/media/{id}` para sa featured image).
+- **Pictures**: `<img>` sa content (blogger.googleusercontent.com) at featured media.
+- **Videos**: `<iframe src="https://player.mediadelivery.net/embed/679435/<guid>">` → hinahanap ang `https://vz-*.b-cdn.net/<guid>/playlist.m3u8` sa embed page → ffmpeg (may `-referer` at HLS compat options) → MP4 na may watermark.
+- Walang ibang website sa config; kung magpalit ng target, palitan lang ang entry sa `sites:` (at siguraduhing supported ang media structure).

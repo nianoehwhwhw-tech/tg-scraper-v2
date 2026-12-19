@@ -232,6 +232,19 @@ class CloudflareGuard:
         return False
 
     def request(self, method, url, **kwargs):
+        if not self.solved_at:
+            # Probe muna nang walang browser: kung 200/JSON agad (hal. hunkypinoy.com),
+            # hindi na kailangan mag-Camoufox. Mag-so-solve lang kung may challenge.
+            resp = self.session.request(method, url, **kwargs)
+            if not self._is_challenge(resp, kwargs.get("stream", False)):
+                return resp
+            self.log(f"[cf] {resp.status_code} challenge sa {url[:90]} -> solve")
+            try:
+                resp.close()
+            except Exception:
+                pass
+            self.ensure()
+            return self.session.request(method, url, **kwargs)
         self.ensure()
         resp = self.session.request(method, url, **kwargs)
         if "/wp-json/" in url and resp.status_code == 403 and self.api_blocked:
@@ -250,7 +263,16 @@ class CloudflareGuard:
         return self.request("GET", url, **kwargs)
 
     def browser_fetch_text(self, url, accept="application/json, text/plain, */*"):
-        """Kunin ang response gamit mismo ang in-page fetch() ng Camoufox."""
+        """Kunin ang response gamit mismo ang in-page fetch() ng Camoufox.
+
+        Ang sync Playwright/Camoufox ay hindi pwedeng mag-start sa loob ng
+        asyncio loop (nag-crash dati ang `[discover] hunkypinoy`), kaya laging
+        sa worker thread ito pinapatakbo.
+        """
+        with concurrent.futures.ThreadPoolExecutor(max_workers=1) as ex:
+            return ex.submit(self._browser_fetch_text_sync, url, accept).result()
+
+    def _browser_fetch_text_sync(self, url, accept="application/json, text/plain, */*"):
         warnings.filterwarnings("ignore")
         from camoufox.sync_api import Camoufox
 

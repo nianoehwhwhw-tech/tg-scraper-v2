@@ -1,19 +1,19 @@
 # ============================================================================
-# tg-scraper config
+# tg-scraper config — iisang website lang: https://www.hunkypinoy.com/
 # ============================================================================
 
 telegram:
   # channel o group: ID (-100...) o @username. Pwede ring TG_CHAT_ID / TG_GROUP_ID secret/env.
   group: ""
-  watermark: "TG: @Sulasok_official"
-  watermark_link: "https://t.me/Sulasok_official"
+  watermark: "TG: @Hunkypinoytvv"
+  watermark_link: "https://t.me/Hunkypinoytvv"
   delay_between_posts: 25      # seconds bawat post (anti-flood)
   delay_between_messages: 3    # seconds pagkatapos ng pictures bago videos
 
 run:
   max_posts_per_run: 3         # LIMIT: ilang post lang bawat run (anti-spam)
   backfill_enabled: true       # ipost din ang old posts (dahan-dahan)
-  backfill_pages_per_run: 1    # ilang lumang page ang i-scan bawat run bawat site
+  backfill_pages_per_run: 1    # ilang lumang page ang i-scan bawat run
   queue_limit: 1500            # max pending posts sa DB (para hindi lumaki masyado)
   max_attempts: 3              # retry bago tuluyang i-fail ang isang post
   time_budget_minutes: 40      # huminto nang maayos bago ang 55-min job timeout (0 = walang limit)
@@ -30,66 +30,13 @@ media:
   max_video_seconds: 0         # 0 = buong video; hal. 300 = 5 min cap
 
 # ============================================================================
-# WEBSITES — magdagdag lang ng name + base_url para dumami ang content.
-# Default CMS: may /api/posts?page=N at /api/posts/{id}.
-# WordPress + Cloudflare:  type: wordpress, cloudflare: true
-#   (REST: /wp-json/wp/v2/posts — CF Managed Challenge solved via Camoufox)
+# WEBSITE — iisa lang: hunkypinoy.com (WordPress REST API + Bunny Stream videos)
+#   - REST: /wp-json/wp/v2/posts  (direkta; walang Cloudflare challenge sa API)
+#   - Videos: player.mediadelivery.net (Bunny Stream) -> playlist.m3u8 (HLS)
+#   - cloudflare: true -> kung may challenge, Camoufox ang mag-so-solve
 # ============================================================================
 sites:
-  - name: kinantot
-    base_url: https://kinantot.com
-  - name: pinaylibog
-    base_url: https://pinaylibog.cc
-  - name: pokpoktv
-    base_url: https://pokpoktv.cc
-  - name: banyoqueen
-    base_url: https://banyoqueen.cc
-  - name: crispinay
-    base_url: https://crispinay.com
-  - name: pinayvirgin
-    base_url: https://pinayvirgin.com
-  - name: kupaldo
-    base_url: https://kupaldo.com
-  - name: supektibol
-    base_url: https://supektibol.com
-  - name: kantotbold
-    base_url: https://kantotbold.org
-  # WordPress REST API; Cloudflare Managed Challenge -> Camoufox headless solve
   - name: hunkypinoy
-    base_url: https://hunkypinoy.tv
+    base_url: https://www.hunkypinoy.com
     type: wordpress
     cloudflare: true
-
-# --- Iba pang sites mula sa SITE_MAP ng worker (kung gagana later) ---
-# 404 / walang posts / ibang CMS nung chineck (Dec 2026), kaya naka-comment
-# muna. Kung magkaroon sila ng /api/posts, alisin lang ang # at ilagay:
-#   - name: kadyot
-#     base_url: https://kadyot.com
-#   - name: lostgemtv
-#     base_url: https://lostgemtv.com
-#   - name: pinaygems
-#     base_url: https://pinaygems.com
-#   - name: pinaykantot
-#     base_url: https://pinaykantot.cc
-#   - name: geopf
-#     base_url: https://geopf.com
-#   - name: pahindot
-#     base_url: https://pahindot.vip
-#   - name: pinayflix
-#     base_url: https://pinayflix.xxx
-#   - name: katorsex
-#     base_url: https://katorsex.cc
-#   - name: pinayporn
-#     base_url: https://pinayporn.cc
-#   - name: sarapbabe
-#     base_url: https://sarapbabe.cc
-#   - name: pinaytg
-#     base_url: https://pinaytg.com
-#   - name: kaltokan
-#     base_url: https://kaltokan.cc
-#   - name: kantotin
-#     base_url: https://kantotin.com.ph
-#   - name: pinayumcc
-#     base_url: https://pinayum.cc
-#   - name: sulasokreels
-#     base_url: https://sulasokreels.com

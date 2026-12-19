@@ -53,37 +53,8 @@ FONT_CANDIDATES = [
     "C:/Windows/Fonts/arial.ttf",
 ]
 
-FALLBACK_CDN = {
-    "kadyot": "https://cdn.kadyot.com/{code}/master.m3u8",
-    "kantotbold": "https://cdn2.kantotbold.org/{code}/master.m3u8",
-    "pokpok": "https://cdn4.pokpoktv.cc/{code}/master.m3u8",
-    "pokpoktv": "https://cdn4.pokpoktv.cc/{code}/master.m3u8",
-    "banyoqueen": "https://cdn.banyoqueen.cc/{code}/master.m3u8",
-    "crispinay": "https://cdn.crispinay.com/{code}/master.m3u8",
-    "kinantot": "https://cdn.kinantot.com/{code}/master.m3u8",
-    "lostgemtv": "https://cdn.lostgemtv.com/{code}/master.m3u8",
-    "pinayvirgin": "https://cdn.pinayvirgin.com/{code}/master.m3u8",
-    "kupaldo": "https://cdn.kupaldo.com/{code}/master.m3u8",
-    "pinaygems": "https://cdn.pinaygems.com/{code}/master.m3u8",
-    "pinaylibog": "https://cdn.pinaylibog.com/{code}/master.m3u8",
-    "supektibol": "https://cdn.supektibol.com/{code}/master.m3u8",
-    "pinaykantot": "https://cdn3.pinaykantot.cc/{code}/master.m3u8",
-    "geopf": "https://cdn3.geopf.com/{code}/master.m3u8",
-    "pahindot": "https://cdn3.pahindot.vip/{code}/master.m3u8",
-    "pinayflix": "https://cdn.pinayflix.xxx/{code}/master.m3u8",
-    "pinayflix2": "https://cdn.katorsex.cc/{code}/master.m3u8",
-    "pinayflixtv": "https://cdn.pinayflix.xxx/{code}/master.m3u8",
-    "pinayporn": "https://cdn.pinayporn.cc/{code}/master.m3u8",
-    "sarapbabe": "https://cdn.sarapbabe.cc/{code}/master.m3u8",
-    "pinaytg": "https://cdn.pinaytg.com/{code}/master.m3u8",
-    "kaltokan": "https://cdn.kaltokan.cc/{code}/master.m3u8",
-    "kantotin": "https://cdn.kantotin.com.ph/{code}/master.m3u8",
-    "katorsex": "https://cdn.katorsex.cc/{code}/master.m3u8",
-    "pinayumcc": "https://cdn3.pinayum.cc/{code}/master.m3u8",
-    "pinaybold": "https://cdn2.pinaybold.tv/{code}/master.m3u8",
-    "bokepindotv": "https://cdn.bokepindotv.com/{code}/master.m3u8",
-    "pinayhorny": "https://cdn2.pinayhorny.com/{code}/master.m3u8",
-}
+# Iisang target lang: hunkypinoy.com (WordPress + Bunny Stream) — walang ibang CDN mapping.
+FALLBACK_CDN = {}
 
 
 def log(msg):
@@ -496,9 +467,45 @@ def decode_embedded_src(code):
     return None
 
 
-def resolve_video_url(embed):
+def _bunny_playlist(embed, referer=None):
+    """Bunny Stream (player.mediadelivery.net) -> playlist.m3u8 mula sa embed/play page."""
     try:
         p = urlparse(embed)
+        parts = [x for x in (p.path or "").split("/") if x]
+        guid = parts[-1] if parts else ""
+        ref = referer or f"{p.scheme}://{p.netloc}/"
+        pages = [embed]
+        if len(parts) >= 3:
+            pages.append(f"{p.scheme}://{p.netloc}/play/{parts[-2]}/{parts[-1]}")
+        for u in pages:
+            html = ""
+            try:
+                r = http_get(u, headers={"Referer": ref, "Accept": "text/html,*/*"}, timeout=30)
+                if r.ok:
+                    html = r.text
+            except Exception:
+                html = ""
+            if not html:
+                continue
+            m = re.search(r"https?://[A-Za-z0-9.\-]+\.b-cdn\.net/[A-Za-z0-9\-]+/playlist\.m3u8", html)
+            if m:
+                return m.group(0)
+            if guid:
+                m = re.search(r"https?://[A-Za-z0-9.\-]+\.b-cdn\.net/" + re.escape(guid) + r"/", html)
+                if m:
+                    return m.group(0).rstrip("/") + "/playlist.m3u8"
+        return None
+    except Exception:
+        return None
+
+
+def resolve_video_url(embed, referer=None):
+    try:
+        p = urlparse(embed)
+        host = (p.hostname or "").lower()
+        if host.endswith("mediadelivery.net"):
+            # Bunny Stream (embed/play page) -> HLS playlist
+            return _bunny_playlist(embed, referer=referer)
         path = p.path or ""
         if path.lower().endswith((".mp4", ".m3u8", ".ts")):
             return embed
@@ -562,6 +569,37 @@ def ffprobe_ok(path):
     return p.returncode == 0 and bool(p.stdout.strip())
 
 
+_HLS_COMPAT_OPTS = None
+
+
+def hls_compat_opts():
+    """Bagong ffmpeg (9+) ay hindi tumatanggap ng .dts segments ng Bunny Stream.
+
+    Sa lumang ffmpeg (6.x sa ubuntu-latest) ay wala ang mga option na ito, kaya
+    chine-check muna ang `ffmpeg -h demuxer=hls` bago idagdag sa command.
+    """
+    global _HLS_COMPAT_OPTS
+    if _HLS_COMPAT_OPTS is not None:
+        return _HLS_COMPAT_OPTS
+    opts = []
+    try:
+        p = subprocess.run(
+            ["ffmpeg", "-hide_banner", "-h", "demuxer=hls"],
+            stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=20,
+        )
+        txt = p.stdout or ""
+        if "allowed_segment_extensions" in txt:
+            opts += ["-allowed_segment_extensions", "ALL"]
+        elif "allowed_extensions" in txt:
+            opts += ["-allowed_extensions", "ALL"]
+        if "extension_picky" in txt:
+            opts += ["-extension_picky", "false"]
+    except Exception:
+        pass
+    _HLS_COMPAT_OPTS = opts
+    return opts
+
+
 def make_video(url, dst, wm, cfg, referer=None):
     m = cfg.get("media") or {}
     font = find_font(cfg)
@@ -570,6 +608,8 @@ def make_video(url, dst, wm, cfg, referer=None):
         cmd += ["-user_agent", UA]
         if referer:
             cmd += ["-referer", referer]
+        if ".m3u8" in str(url).lower():
+            cmd += hls_compat_opts()
     cmd += ["-i", url]
     max_s = int(m.get("max_video_seconds") or 0)
     if max_s > 0:
@@ -612,7 +652,7 @@ def fetch_videos(cfg, base, detail, tmp, prefix):
             continue
         seen.add(eu)
         try:
-            man = resolve_video_url(eu)
+            man = resolve_video_url(eu, referer=base + "/")
             if not man:
                 log(f"  video {i + 1}: walang manifest ({eu[:80]})")
                 continue
@@ -622,8 +662,15 @@ def fetch_videos(cfg, base, detail, tmp, prefix):
                 src_file = os.path.join(tmp, f"{prefix}_src_{i + 1:02d}.mp4")
                 download(man, src_file, referer=base + "/")
                 src_input = src_file
+            if src_file:
+                ref = None
+            elif ".m3u8" in man.lower():
+                # HLS (Bunny Stream): ang site ang referer ng player/segment requests
+                ref = base + "/"
+            else:
+                ref = eu
             try:
-                ok = make_video(src_input, dst, wm, cfg, referer=None if src_file else eu)
+                ok = make_video(src_input, dst, wm, cfg, referer=ref)
             finally:
                 if src_file:
                     try:
