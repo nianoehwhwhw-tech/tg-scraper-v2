@@ -2,7 +2,7 @@ name: tg-scraper
 
 on:
   schedule:
-    - cron: "*/2  * * *"     # pinakamabilis na allowed (5 min); pwedeng ma-delay ang GitHub
+    - cron: "0 */2  * * *"     # pinakamabilis na allowed (5 min); pwedeng ma-delay ang GitHub
   workflow_dispatch:
     inputs:
       dry_run:
