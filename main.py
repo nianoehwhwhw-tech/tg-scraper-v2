@@ -788,16 +788,17 @@ async def tg_send_title(client, chat, title, url=None, cfg=None):
     await client.send_message(chat, text, parse_mode="html", link_preview=False)
 
 
-async def tg_send_media(client, chat, paths, delay=0.0):
-    # Iisang album: JPEG pictures (Telegram photo) + MP4 videos (streamable document).
+async def tg_send_media(client, chat, paths, delay=0.0, force_document=False):
+    # Isang album: JPEG pictures (Telegram photo) + MP4 videos (streamable document).
     # Max 10 items bawat album -> hatiin sa groups kung lumampas.
+    kw = {"force_document": True} if force_document else {"supports_streaming": True}
     groups = list(chunks(paths, 10))
     for i, g in enumerate(groups):
         if i and delay:
             await asyncio.sleep(delay)
         cap = f"({i + 1}/{len(groups)})" if len(groups) > 1 else None
         payload = g[0] if len(g) == 1 else g
-        await client.send_file(chat, payload, caption=cap, supports_streaming=True)
+        await client.send_file(chat, payload, caption=cap, **kw)
 
 
 def _srcset_best(tag):
@@ -1038,9 +1039,20 @@ async def process_post(cfg, row, base, dry, client, chat):
 
         await tg_send_title(client, chat, title)
         delay = float((cfg.get("telegram") or {}).get("delay_between_messages", 3) or 0)
-        media = images + videos
-        if media:
-            await tg_send_media(client, chat, media, delay=delay)
+        mode = str((cfg.get("media") or {}).get("image_mode") or "jpeg").strip().lower()
+        if mode in ("jpg", "jpeg"):
+            # JPEG = Telegram photo -> kasama sa iisang album ang pictures + videos
+            media = images + videos
+            if media:
+                await tg_send_media(client, chat, media, delay=delay)
+        else:
+            # PNG (legacy): document (walang Telegram compression), hiwalay sa videos
+            if images:
+                await tg_send_media(client, chat, images, delay=delay, force_document=True)
+                if videos and delay:
+                    await asyncio.sleep(delay)
+            if videos:
+                await tg_send_media(client, chat, videos, delay=delay)
         return True, url
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
