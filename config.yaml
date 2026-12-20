@@ -8,7 +8,7 @@ telegram:
   watermark: "TG: @Hunkypinoytvv"
   watermark_link: "https://t.me/Hunkypinoytvv"
   delay_between_posts: 25      # seconds bawat post (anti-flood)
-  delay_between_messages: 3    # seconds pagkatapos ng pictures bago videos
+  delay_between_messages: 3    # seconds sa pagitan ng albums (kung >10 media ang post)
 
 run:
   max_posts_per_run: 3         # LIMIT: ilang post lang bawat run (anti-spam)
@@ -22,9 +22,10 @@ run:
 media:
   watermark: true              # watermark sa pictures at videos
   font_path: ""                # blank = auto (DejaVu sa Linux, Arial sa Windows)
-  image_mode: png              # PNG, lossless
+  image_mode: jpeg             # jpeg (Telegram photo, kasama sa iisang album) o png
+  image_quality: 90            # JPEG quality (50-95)
   max_images_per_post: 20
-  max_videos_per_post: 10      # Telegram album limit
+  max_videos_per_post: 10      # max videos per post; images + videos = max 10 items bawat album
   video_crf: 18                # 18 = visually lossless; 16 = mas mataas
   video_preset: faster
   max_video_seconds: 0         # 0 = buong video; hal. 300 = 5 min cap

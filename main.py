@@ -3,8 +3,8 @@
 
 Flow:
   discover (listing API / WP REST / RSS / HTML fallback) -> queue sa SQLite
-  -> pick N pending posts (newest first) -> title message -> pictures (PNG)
-  -> videos (MP4) -> mark sent.
+  -> pick N pending posts (newest first) -> title message -> isang album
+  (JPEG pictures + MP4 videos; max 10 items bawat album) -> mark sent.
 
 Tumatakbo rin sa PC:  python main.py   (dry run: DRY_RUN=1 o sa config)
 """
@@ -402,6 +402,32 @@ def download(url, dst, referer=None):
                     f.write(chunk)
 
 
+def image_out_format(cfg):
+    """(ext, PIL format, save kwargs) para sa pictures — default: JPEG."""
+    m = cfg.get("media") or {}
+    mode = str(m.get("image_mode") or "jpeg").strip().lower()
+    if mode in ("jpg", "jpeg"):
+        try:
+            q = int(m.get("image_quality", 90) or 90)
+        except (TypeError, ValueError):
+            q = 90
+        q = max(50, min(95, q))
+        return ".jpg", "JPEG", {"quality": q, "optimize": True}
+    return ".png", "PNG", {"compress_level": 6}
+
+
+def save_image(im, dst, fmt, save_kw):
+    """I-save ang image; kung JPEG, i-flatten muna sa RGB (walang alpha ang JPEG)."""
+    if fmt == "JPEG" and im.mode != "RGB":
+        if im.mode == "RGBA":
+            bg = Image.new("RGB", im.size, (255, 255, 255))
+            bg.paste(im, mask=im.getchannel("A"))
+            im = bg
+        else:
+            im = im.convert("RGB")
+    im.save(dst, fmt, **save_kw)
+
+
 def watermark_image(src, dst, text, cfg):
     im = Image.open(src).convert("RGBA")
     w, h = im.size
@@ -424,7 +450,8 @@ def watermark_image(src, dst, text, cfg):
         stroke_width=stroke, stroke_fill=(0, 0, 0, 153),
     )
     out = Image.alpha_composite(im, overlay)
-    out.save(dst, "PNG", compress_level=6)
+    _, fmt, save_kw = image_out_format(cfg)
+    save_image(out, dst, fmt, save_kw)
 
 
 def fetch_images(cfg, base, detail, tmp, prefix):
@@ -432,6 +459,7 @@ def fetch_images(cfg, base, detail, tmp, prefix):
     imgs = detail.get("images") or []
     max_n = int((cfg.get("media") or {}).get("max_images_per_post", 20))
     wm = (cfg.get("telegram") or {}).get("watermark", "") if (cfg.get("media") or {}).get("watermark", True) else ""
+    ext, fmt, save_kw = image_out_format(cfg)
     for i, it in enumerate(imgs[:max_n]):
         u = it.get("url") if isinstance(it, dict) else None
         if not u:
@@ -439,12 +467,12 @@ def fetch_images(cfg, base, detail, tmp, prefix):
         try:
             absu = urljoin(base + "/", u)
             src = os.path.join(tmp, f"img_{i:02d}.src")
-            dst = os.path.join(tmp, f"{prefix}_{i + 1:02d}.png")
+            dst = os.path.join(tmp, f"{prefix}_{i + 1:02d}{ext}")
             download(absu, src, referer=base + "/")
             if wm:
                 watermark_image(src, dst, wm, cfg)
             else:
-                Image.open(src).convert("RGBA").save(dst, "PNG")
+                save_image(Image.open(src), dst, fmt, save_kw)
             out.append(dst)
         except Exception as e:
             log(f"  image {i + 1} failed: {e}")
@@ -760,15 +788,16 @@ async def tg_send_title(client, chat, title, url=None, cfg=None):
     await client.send_message(chat, text, parse_mode="html", link_preview=False)
 
 
-async def tg_send_media(client, chat, paths, kind):
+async def tg_send_media(client, chat, paths, delay=0.0):
+    # Iisang album: JPEG pictures (Telegram photo) + MP4 videos (streamable document).
+    # Max 10 items bawat album -> hatiin sa groups kung lumampas.
     groups = list(chunks(paths, 10))
     for i, g in enumerate(groups):
+        if i and delay:
+            await asyncio.sleep(delay)
         cap = f"({i + 1}/{len(groups)})" if len(groups) > 1 else None
-        kw = {"force_document": True} if kind == "image" else {"supports_streaming": True}
-        if len(g) == 1:
-            await client.send_file(chat, g[0], caption=cap, **kw)
-        else:
-            await client.send_file(chat, g, caption=cap, **kw)
+        payload = g[0] if len(g) == 1 else g
+        await client.send_file(chat, payload, caption=cap, supports_streaming=True)
 
 
 def _srcset_best(tag):
@@ -1009,12 +1038,9 @@ async def process_post(cfg, row, base, dry, client, chat):
 
         await tg_send_title(client, chat, title)
         delay = float((cfg.get("telegram") or {}).get("delay_between_messages", 3) or 0)
-        if images:
-            await tg_send_media(client, chat, images, "image")
-            if delay:
-                await asyncio.sleep(delay)
-        if videos:
-            await tg_send_media(client, chat, videos, "video")
+        media = images + videos
+        if media:
+            await tg_send_media(client, chat, media, delay=delay)
         return True, url
     finally:
         shutil.rmtree(tmp, ignore_errors=True)

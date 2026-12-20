@@ -1,11 +1,11 @@
 # tg-scraper
 
-Telegram auto-poster para sa **https://www.hunkypinoy.com/** (WordPress REST API + Bunny Stream videos): kumukuha ng posts → pictures (PNG, may watermark) → videos (MP4, may watermark) → ipinopost sa channel/group: **Title → Pictures → Videos**.
+Telegram auto-poster para sa **https://www.hunkypinoy.com/** (WordPress REST API + Bunny Stream videos): kumukuha ng posts → pictures (JPEG, may watermark) + videos (MP4, may watermark) → ipinopost sa channel/group: **Title → isang album (pictures + videos)**.
 
 ## Ano ang kaya
 
-- **Watermark**: `TG: @Hunkypinoytvv` (link: https://t.me/Hunkypinoytvv) sa baba (bottom-center) ng picture at video, at nasa title message din.
-- **Order per post**: Title message (bold + post link) → pictures (PNG, `force_document=True` para walang Telegram compression) → videos (MP4, streamable).
+- **Watermark**: `TG: @Hunkypinoytvv` (link: https://t.me/Hunkypinoytvv) sa baba (bottom-center) ng picture at video.
+- **Order per post**: Title message (bold text lang, walang link) → isang album: pictures (JPEG, Telegram photo) + videos (MP4, streamable) — max 10 items bawat album; kung lumampas, hatiin sa groups `(1/N)`.
 - **Automatic**: bawat run, sini-scan ang page 1 ng hunkypinoy.com (WP REST `/wp-json/wp/v2/posts`), may bagong post → ipopost.
 - **Old posts**: may backfill cursor na gumagalaw pababa ng pages, dahan-dahan dahil sa `max_posts_per_run` limit (default 3 posts/run) + `delay_between_posts` (25s).
 - **Walang paulit-ulit**: SQLite `state/posts.db` (primary key `site + post_id`), plus duplicate-title check, plus tinitignan ang recent messages sa group (kung nandun na ang URL, skip).
@@ -80,6 +80,8 @@ Get-Content C:\temp\tg_tools\session.txt -Raw | Set-Clipboard
 | `telegram.delay_between_posts` | 25 | seconds bawat post |
 | `media.max_video_seconds` | 0 | 0 = buong video; hal. 300 = 5 min cap |
 | `media.video_crf` | 18 | 18 = visually lossless; 16 = mas mataas |
+| `media.image_mode` | jpeg | `jpeg` = Telegram photo, kasama sa iisang album; `png` = document, hiwalay |
+| `media.image_quality` | 90 | JPEG quality (50–95) |
 
 ## Target site
 
