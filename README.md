@@ -5,12 +5,12 @@ Telegram auto-poster para sa **https://www.hunkypinoy.com/** (WordPress REST API
 ## Ano ang kaya
 
 - **Watermark**: `TG: @Hunkypinoytvv` (link: https://t.me/Hunkypinoytvv) sa baba (bottom-center) ng picture at video.
-- **Order per post**: Title message (bold text lang, walang link) → isang album: pictures (JPEG, Telegram photo) + videos (MP4, streamable) — max 10 items bawat album; kung lumampas, hatiin sa groups `(1/N)`.
+- **Order per post**: Title message (**bold** ang title + `TG: @Hunkypinoytvv` sa ilalim, link sa https://t.me/Hunkypinoytvv) → isang album: pictures (JPEG, Telegram photo) + videos (MP4, streamable) — max 10 items bawat album; kung lumampas, hatiin sa groups `(1/N)`.
 - **Automatic**: bawat run, sini-scan ang page 1 ng hunkypinoy.com (WP REST `/wp-json/wp/v2/posts`), may bagong post → ipopost.
 - **Old posts**: may backfill cursor na gumagalaw pababa ng pages, dahan-dahan dahil sa `max_posts_per_run` limit (default 3 posts/run) + `delay_between_posts` (25s).
 - **Walang paulit-ulit**: SQLite `state/posts.db` (primary key `site + post_id`), plus duplicate-title check, plus tinitignan ang recent messages sa group (kung nandun na ang URL, skip).
 - **Iisang site**: `hunkypinoy` lang sa `config.yaml` (`https://www.hunkypinoy.com`, `type: wordpress`). Ang videos ay mula sa Bunny Stream (`player.mediadelivery.net` iframes) → `playlist.m3u8` (AES-128 HLS) → ffmpeg → MP4 na may watermark.
-- **Cloudflare**: `cloudflare: true` — nag-po-probe muna nang direkta; kung may challenge lang, saka mag-so-solve gamit ang Camoufox.
+- **Cloudflare**: `cloudflare: true` — direkta ang connection (walang proxy); nag-po-probe muna nang direkta, kung may challenge lang saka mag-so-solve gamit ang Camoufox.
 - **Dry run**: `Actions → Run workflow → dry_run=true` (walang send; hindi nito kinakain ang queue o backfill cursor, kaya safe i-test bago ang tunay na run).
 
 ## Files
@@ -49,6 +49,13 @@ state/posts.db            <- auto-gawa pag-first run, naka-commit pabalik
 
 > Note: Kapag naka-set na ang 4 secrets, ang schedule mismo ang magsisimula ng live posting (max 3 posts/run).
 > Kaya kung gusto mong i-test muna ang dry run, gawin ang step 5 bago i-add ang mga secrets.
+
+## TG_SESSION — tips para hindi ma-flag / ma-revoke
+
+- Ang `TG_SESSION` ay parang password: **gamitin lang sa GitHub Actions**. Huwag patakbuhin ang parehong session sa PC (hal. `tg_check_session.py`) habang naka-set din ito sa Actions — iba-ibang IP/location ang nakikita ng Telegram kaya nila ito ni-re-revoke (`SessionRevokedError` / `Hindi authorized ang TG_SESSION`).
+- Kung kailangan mag-check locally, gumawa ng **hiwalay** na session (bagong login sa `tools/make_session.py`) — huwag ang production `TG_SESSION`.
+- Pare-pareho ang device identity (`Desktop` / `Windows 10` / `5.5.0 x64`) sa `main.py`, `tools/make_session.py`, at `tools/list_dialogs.py`. Kung babaguhin, baguhin lahat (o via env `TG_DEVICE_MODEL`, `TG_SYSTEM_VERSION`, `TG_APP_VERSION`).
+- Kapag "Hindi authorized ang TG_SESSION": revoked na ang session — gumawa ng bagong session (`python tools/make_session.py` sa PC) at i-update ang `TG_SESSION` secret sa GitHub.
 
 ## Kunin ang TG_GROUP_ID (one-time, sa PC)
 

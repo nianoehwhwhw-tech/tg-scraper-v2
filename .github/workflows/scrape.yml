@@ -54,24 +54,6 @@ jobs:
           ffmpeg -version | head -1
           ls -l /usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf
 
-      - name: Setup open-source WARP SOCKS5 proxy (wgcf + wireproxy)
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          mkdir -p /tmp/warp && cd /tmp/warp
-          gh release download --repo ViRb3/wgcf --pattern "*linux_amd64*"
-          chmod +x wgcf* && mv wgcf* wgcf
-          gh release download --repo pufferffish/wireproxy --pattern "*linux_amd64.tar.gz"
-          tar -xzf *.tar.gz
-          chmod +x wireproxy
-          ./wgcf register --accept-tos
-          ./wgcf generate
-          cp wgcf-profile.conf wireproxy.conf
-          printf "\n[Socks5]\nBindAddress = 127.0.0.1:40000\n" >> wireproxy.conf
-          nohup ./wireproxy -c wireproxy.conf > /tmp/wireproxy.log 2>&1 &
-          sleep 3
-          cat /tmp/wireproxy.log
-
       - name: Install Python deps
         run: pip install -r requirements.txt
 
@@ -119,7 +101,6 @@ jobs:
           TG_SESSION: ${{ secrets.TG_SESSION }}
           TG_CHAT_ID: ${{ secrets.TG_CHAT_ID }}
           TG_GROUP_ID: ${{ secrets.TG_GROUP_ID }}
-          CF_PROXY: "socks5h://127.0.0.1:40000"
           DRY_RUN: ${{ github.event.inputs.dry_run }}
           ONLY_SITES: ${{ github.event.inputs.only_sites }}
           MAX_POSTS_PER_RUN: ${{ github.event.inputs.max_posts }}
@@ -136,6 +117,15 @@ jobs:
           if git diff --cached --quiet; then echo "walang state change"; exit 0; fi
           git commit -m "state: $(date -u +%FT%TZ)"
           for i in 1 2 3; do
-            git pull --rebase --autostash origin "${GITHUB_REF_NAME}" && git push && break
+            if git pull --rebase --autostash origin "${GITHUB_REF_NAME}"; then
+              git push && break
+            fi
+            if [ -d .git/rebase-merge ] || [ -d .git/rebase-apply ]; then
+              # binary conflict sa state/posts.db: panatilihin ang DB ng run na ito
+              # (sa rebase, --theirs = ang commit na nire-rebase = bagong state natin)
+              git checkout --theirs -- state/posts.db 2>/dev/null || true
+              git add -f state/posts.db
+              GIT_EDITOR=true git rebase --continue && git push && break
+            fi
             sleep 3
           done

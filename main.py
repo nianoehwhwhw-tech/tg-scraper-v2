@@ -43,6 +43,15 @@ UA = (
 HTTP = requests.Session()
 HTTP.headers.update({"User-Agent": UA, "Accept-Language": "en-US,en;q=0.9"})
 
+# Telethon initConnection identity — pareho dapat sa tools/make_session.py para
+# consistent ang "device" sa bawat run (nakaka-less ng Telegram session flags).
+# Pwedeng palitan via env vars kung kinakailangan.
+TG_DEVICE_MODEL = os.environ.get("TG_DEVICE_MODEL", "Desktop")
+TG_SYSTEM_VERSION = os.environ.get("TG_SYSTEM_VERSION", "Windows 10")
+TG_APP_VERSION = os.environ.get("TG_APP_VERSION", "5.5.0 x64")
+TG_LANG_CODE = "en"
+TG_SYSTEM_LANG_CODE = "en-US"
+
 SITE_GUARDS = {}
 
 FONT_CANDIDATES = [
@@ -752,10 +761,23 @@ async def connect_telegram(cfg):
         sys.exit("Kulang ang TG_API_ID / TG_API_HASH / TG_SESSION / TG_CHAT_ID.")
     if re.fullmatch(r"-?\d+", chat):
         chat = int(chat)
-    client = TelegramClient(StringSession(session), int(api_id), api_hash)
+    client = TelegramClient(
+        StringSession(session),
+        int(api_id),
+        api_hash,
+        device_model=TG_DEVICE_MODEL,
+        system_version=TG_SYSTEM_VERSION,
+        app_version=TG_APP_VERSION,
+        lang_code=TG_LANG_CODE,
+        system_lang_code=TG_SYSTEM_LANG_CODE,
+    )
     await client.connect()
     if not await client.is_user_authorized():
-        sys.exit("Hindi authorized ang TG_SESSION.")
+        sys.exit(
+            "Hindi authorized ang TG_SESSION (revoked/expired). "
+            "Gumawa ng bagong session sa PC: python tools/make_session.py, "
+            "tapos i-update ang TG_SESSION secret sa GitHub."
+        )
     try:
         chat = await resolve_chat(client, chat)
     except ValueError as e:
@@ -783,8 +805,18 @@ def chunks(lst, n):
 
 
 async def tg_send_title(client, chat, title, url=None, cfg=None):
-    # Title message: title text only (walang link).
+    # Title message: title (bold) + watermark line sa ilalim, hal.:
+    #   Round 2
+    #   TG: @Hunkypinoytvv
+    tg = (cfg or {}).get("telegram") or {}
+    wm = str(tg.get("watermark") or "").strip()
+    link = str(tg.get("watermark_link") or "").strip()
     text = f'<b>{html_mod.escape(title or "")}</b>'
+    if wm:
+        if link:
+            text += f'\n<a href="{html_mod.escape(link)}">{html_mod.escape(wm)}</a>'
+        else:
+            text += f"\n{html_mod.escape(wm)}"
     await client.send_message(chat, text, parse_mode="html", link_preview=False)
 
 
@@ -1037,7 +1069,7 @@ async def process_post(cfg, row, base, dry, client, chat):
             log(f"  [dry-run] saved -> {outdir}")
             return True, url
 
-        await tg_send_title(client, chat, title)
+        await tg_send_title(client, chat, title, cfg=cfg)
         delay = float((cfg.get("telegram") or {}).get("delay_between_messages", 3) or 0)
         mode = str((cfg.get("media") or {}).get("image_mode") or "jpeg").strip().lower()
         if mode in ("jpg", "jpeg"):

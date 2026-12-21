@@ -32,6 +32,12 @@ except ImportError:
 HERE = os.path.dirname(os.path.abspath(__file__))
 SESSION_FILE = os.path.join(HERE, "session.txt")
 
+# Pareho dapat ito sa TG_DEVICE_MODEL / TG_SYSTEM_VERSION / TG_APP_VERSION sa main.py
+# para ang session ay may pare-parehong "device" identity sa PC at sa GitHub Actions.
+DEVICE_MODEL = os.environ.get("TG_DEVICE_MODEL", "Desktop")
+SYSTEM_VERSION = os.environ.get("TG_SYSTEM_VERSION", "Windows 10")
+APP_VERSION = os.environ.get("TG_APP_VERSION", "5.5.0 x64")
+
 
 def clean(value: str) -> str:
     """Alisin ang whitespace at possible quotes kapag na-paste."""
@@ -52,7 +58,16 @@ def two_factor_password() -> str:
 
 
 async def run(api_id: int, api_hash: str, phone: str) -> None:
-    client = TelegramClient(StringSession(), api_id, api_hash)
+    client = TelegramClient(
+        StringSession(),
+        api_id,
+        api_hash,
+        device_model=DEVICE_MODEL,
+        system_version=SYSTEM_VERSION,
+        app_version=APP_VERSION,
+        lang_code="en",
+        system_lang_code="en-US",
+    )
     try:
         # start() -> magpapadala ng OTP code, hihingi ng code (input),
         # at hihingi ng 2FA password kung meron.

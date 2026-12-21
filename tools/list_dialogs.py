@@ -22,6 +22,11 @@ except ImportError:
 HERE = os.path.dirname(os.path.abspath(__file__))
 SESSION_FILE = os.path.join(HERE, "session.txt")
 
+# Pareho dapat sa main.py / make_session.py (consistent na device identity).
+DEVICE_MODEL = os.environ.get("TG_DEVICE_MODEL", "Desktop")
+SYSTEM_VERSION = os.environ.get("TG_SYSTEM_VERSION", "Windows 10")
+APP_VERSION = os.environ.get("TG_APP_VERSION", "5.5.0 x64")
+
 
 def clean(value: str) -> str:
     return value.strip().strip('"').strip("'").strip()
@@ -84,7 +89,16 @@ def get_valid_session_string(raw: str) -> str:
 
 
 async def run(api_id: int, api_hash: str, session: str) -> None:
-    client = TelegramClient(StringSession(session), api_id, api_hash)
+    client = TelegramClient(
+        StringSession(session),
+        api_id,
+        api_hash,
+        device_model=DEVICE_MODEL,
+        system_version=SYSTEM_VERSION,
+        app_version=APP_VERSION,
+        lang_code="en",
+        system_lang_code="en-US",
+    )
     await client.connect()
     try:
         if not await client.is_user_authorized():
