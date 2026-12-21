@@ -116,16 +116,23 @@ jobs:
           git add -f state/posts.db
           if git diff --cached --quiet; then echo "walang state change"; exit 0; fi
           git commit -m "state: $(date -u +%FT%TZ)"
+          pushed=0
           for i in 1 2 3; do
             if git pull --rebase --autostash origin "${GITHUB_REF_NAME}"; then
-              git push && break
+              if git push; then pushed=1; break; fi
             fi
             if [ -d .git/rebase-merge ] || [ -d .git/rebase-apply ]; then
-              # binary conflict sa state/posts.db: panatilihin ang DB ng run na ito
-              # (sa rebase, --theirs = ang commit na nire-rebase = bagong state natin)
+              # Binary SQLite DB cannot be merged; keep this serialized run's state.
               git checkout --theirs -- state/posts.db 2>/dev/null || true
               git add -f state/posts.db
-              GIT_EDITOR=true git rebase --continue && git push && break
+              if GIT_EDITOR=true git rebase --continue && git push; then
+                pushed=1
+                break
+              fi
             fi
             sleep 3
           done
+          if [ "$pushed" -ne 1 ]; then
+            echo "::error::Hindi na-push ang state/posts.db pagkatapos ng 3 attempts."
+            exit 1
+          fi
