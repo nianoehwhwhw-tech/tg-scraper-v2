@@ -161,13 +161,19 @@ def init_db(conn):
 
 
 def clean_title(title):
-    """Remove the standalone word 'leak' from titles, case-insensitively."""
+    """Remove leak-related words from the complete outgoing title."""
     title = clean_text(str(title or ""))
-    title = re.sub(r"(?i)\bleak\b", " ", title)
+    title = re.sub(r"(?i)\bleak(?:s|ed|ing)?\b", " ", title)
     title = re.sub(r"\s+", " ", title)
     title = re.sub(r"\s+([,.;:!?])", r"\1", title)
     title = re.sub(r"([,.;:!?]){2,}", r"\1", title)
     return title.strip(" -|–—,.;:!?")
+
+
+def hidden_marker(marker):
+    """Encode internal retry markers using invisible zero-width characters."""
+    bits = "".join(f"{byte:08b}" for byte in marker.encode("utf-8"))
+    return "\u2063" + "".join("\u200b" if bit == "0" else "\u200c" for bit in bits) + "\u2063"
 
 def title_hash(title):
     norm = re.sub(r"[^a-z0-9]+", "", (title or "").lower())
@@ -869,7 +875,8 @@ async def find_marker_message(client, chat, marker, limit=500):
     try:
         async for msg in client.iter_messages(chat, limit=limit):
             body = (msg.message or "")
-            if marker in body:
+            # Accept old visible markers for recovery, plus new invisible markers.
+            if marker in body or hidden_marker(marker) in body:
                 return msg
     except Exception as e:
         log(f"[error] marker reconciliation could not verify chat history: {type(e).__name__}: {e}")
@@ -884,13 +891,14 @@ async def tg_send_title(client, chat, title, marker, cfg=None):
     tg = (cfg or {}).get("telegram") or {}
     wm = str(tg.get("watermark") or "").strip()
     link = str(tg.get("watermark_link") or "").strip()
+    title = clean_title(title)
     text = f'<b>{html_mod.escape(title or "")}</b>'
     if wm:
         if link:
             text += f'\n<a href="{html_mod.escape(link)}">{html_mod.escape(wm)}</a>'
         else:
             text += f"\n{html_mod.escape(wm)}"
-    text += f"\n{html_mod.escape(marker)}"
+    text += hidden_marker(marker)
     return await client.send_message(chat, text, parse_mode="html", link_preview=False)
 
 
@@ -903,7 +911,7 @@ async def tg_send_media(client, chat, paths, delay=0.0, force_document=False, ma
         if i and delay:
             await asyncio.sleep(delay)
         marker = f"{marker_prefix}:{i + 1}"
-        cap = f"({i + 1}/{len(groups)}) {marker}"
+        cap = f"({i + 1}/{len(groups)})" + hidden_marker(marker)
         payload = g[0] if len(g) == 1 else g
         t0 = time.monotonic()
         result = await client.send_file(chat, payload, caption=cap, **kw)
