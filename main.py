@@ -801,7 +801,12 @@ async def connect_telegram(cfg):
     return client, chat
 
 
-async def load_recent_texts(client, chat, limit=60):
+async def load_recent_texts(client, chat, limit=500):
+    """Read history successfully before relying on it for duplicate checks.
+
+    Fail closed: a Telegram history error must stop this run, not look like
+    an empty history and accidentally allow a resend.
+    """
     out = []
     try:
         async for m in client.iter_messages(chat, limit=limit):
@@ -809,7 +814,10 @@ async def load_recent_texts(client, chat, limit=60):
             if t:
                 out.append(t)
     except Exception as e:
-        log(f"[warn] hindi mabasa ang recent messages: {e}")
+        log(f"[error] hindi ma-verify ang recent Telegram messages: {type(e).__name__}: {e}")
+        raise RuntimeError(
+            "Hindi ma-verify ang Telegram history; ihihinto ang run para maiwasan ang duplicate."
+        ) from e
     return out
 
 
@@ -1220,7 +1228,7 @@ async def run_all(cfg):
     recent = []
     if not dry:
         client, chat = await connect_telegram(cfg)
-        recent = await load_recent_texts(client, chat, limit=60)
+        recent = await load_recent_texts(client, chat, limit=500)
 
     max_attempts = int((cfg.get("run") or {}).get("max_attempts", 3))
     delay_posts = float((cfg.get("telegram") or {}).get("delay_between_posts", 20) or 0)
