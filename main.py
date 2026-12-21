@@ -163,12 +163,11 @@ def init_db(conn):
 def clean_title(title):
     """Remove the standalone word 'leak' from titles, case-insensitively."""
     title = clean_text(str(title or ""))
-    title = re.sub(r"(?i)\\bleak\\b", " ", title)
-    title = re.sub(r"\\s+", " ", title)
-    title = re.sub(r"\\s+([,.;:!?])", r"\\1", title)
-    title = re.sub(r"([,.;:!?]){2,}", r"\\1", title)
+    title = re.sub(r"(?i)\bleak\b", " ", title)
+    title = re.sub(r"\s+", " ", title)
+    title = re.sub(r"\s+([,.;:!?])", r"\1", title)
+    title = re.sub(r"([,.;:!?]){2,}", r"\1", title)
     return title.strip(" -|–—,.;:!?")
-
 
 def title_hash(title):
     norm = re.sub(r"[^a-z0-9]+", "", (title or "").lower())
