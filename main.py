@@ -830,7 +830,9 @@ async def tg_send_media(client, chat, paths, delay=0.0, force_document=False):
             await asyncio.sleep(delay)
         cap = f"({i + 1}/{len(groups)})" if len(groups) > 1 else None
         payload = g[0] if len(g) == 1 else g
+        t0 = time.monotonic()
         await client.send_file(chat, payload, caption=cap, **kw)
+        log(f"  [tg] album {i + 1}/{len(groups)}: {len(g)} items, {time.monotonic() - t0:.0f}s")
 
 
 def _srcset_best(tag):
@@ -1039,7 +1041,14 @@ def is_dup_title(conn, title):
 async def process_post(cfg, row, base, dry, client, chat):
     site_name, pid, url, title, date, attempts = row
     site = site_cfg(cfg, site_name)
-    d = fetch_detail(site, base, pid, url=url or "")
+    # Sync na trabaho (requests + PIL + ffmpeg) -> worker thread para hindi
+    # ma-block ang asyncio event loop ng Telethon habang nagdo-download,
+    # nagwa-watermark at nag-e-encode ng media. Kapag naka-block ang loop ng
+    # ilang minuto, naba-backlog ang server updates sa socket at pagbalik ng
+    # loop ay lalabas ang "Server sent a very old message" / "Too many
+    # messages had to be ignored consecutively" (at pwedeng ma-drop ang
+    # response ng in-flight RPC).
+    d = await asyncio.to_thread(fetch_detail, site, base, pid, url or "")
     title = (d.get("title") or title or "").strip()
     if is_wp(site):
         url = d.get("link") or url
@@ -1053,9 +1062,10 @@ async def process_post(cfg, row, base, dry, client, chat):
     tmp = tempfile.mkdtemp(prefix=f"post_{prefix}_")
     try:
         log(f"  [{site_name}#{pid}] {title[:70]}")
-        images = fetch_images(cfg, base, d, tmp, prefix)
-        videos = fetch_videos(cfg, base, d, tmp, prefix)
-        log(f"  [{site_name}#{pid}] media: {len(images)} images, {len(videos)} videos")
+        t_media = time.monotonic()
+        images = await asyncio.to_thread(fetch_images, cfg, base, d, tmp, prefix)
+        videos = await asyncio.to_thread(fetch_videos, cfg, base, d, tmp, prefix)
+        log(f"  [{site_name}#{pid}] media: {len(images)} images, {len(videos)} videos ({time.monotonic() - t_media:.0f}s)")
         if not images and not videos:
             raise RuntimeError("walang na-process na media")
 
@@ -1087,7 +1097,7 @@ async def process_post(cfg, row, base, dry, client, chat):
                 await tg_send_media(client, chat, videos, delay=delay)
         return True, url
     finally:
-        shutil.rmtree(tmp, ignore_errors=True)
+        await asyncio.to_thread(shutil.rmtree, tmp, ignore_errors=True)
 
 
 async def run_all(cfg):
