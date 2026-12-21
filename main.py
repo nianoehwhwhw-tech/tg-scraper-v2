@@ -844,13 +844,22 @@ def set_step(conn, site, pid, step_key, status, message_ids=None, error=None):
 
 
 async def find_marker_message(client, chat, marker, limit=500):
+    """Return a matching message; return None only after a successful history scan.
+
+    Fail closed if Telegram history cannot be checked, so a temporary API error
+    is never mistaken for proof that sending the post again is safe.
+    """
     try:
         async for msg in client.iter_messages(chat, limit=limit):
             body = (msg.message or "")
             if marker in body:
                 return msg
     except Exception as e:
-        log(f"[warn] marker reconciliation failed: {type(e).__name__}: {e}")
+        log(f"[error] marker reconciliation could not verify chat history: {type(e).__name__}: {e}")
+        raise RuntimeError(
+            "Hindi ma-verify ang Telegram history para sa duplicate protection; "
+            "hindi magre-resend para maiwasan ang duplicate."
+        ) from e
     return None
 
 
