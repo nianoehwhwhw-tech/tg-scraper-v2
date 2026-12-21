@@ -1,6 +1,0 @@
-telethon==1.46.0
-requests>=2.32.0
-PyYAML>=6.0.1
-Pillow>=10.0.0
-camoufox==0.5.11
-camoucat==0.5.12
