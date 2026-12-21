@@ -911,7 +911,7 @@ async def tg_send_media(client, chat, paths, delay=0.0, force_document=False, ma
         if i and delay:
             await asyncio.sleep(delay)
         marker = f"{marker_prefix}:{i + 1}"
-        cap = f"({i + 1}/{len(groups)})" + hidden_marker(marker)
+        cap = f"({i + 1}/{len(groups)})" + hidden_marker(marker_prefix) + hidden_marker(f":{i + 1}")
         payload = g[0] if len(g) == 1 else g
         t0 = time.monotonic()
         result = await client.send_file(chat, payload, caption=cap, **kw)
