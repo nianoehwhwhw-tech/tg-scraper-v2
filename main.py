@@ -160,6 +160,16 @@ def init_db(conn):
     conn.commit()
 
 
+def clean_title(title):
+    """Remove the standalone word 'leak' from titles, case-insensitively."""
+    title = clean_text(str(title or ""))
+    title = re.sub(r"(?i)\\bleak\\b", " ", title)
+    title = re.sub(r"\\s+", " ", title)
+    title = re.sub(r"\\s+([,.;:!?])", r"\\1", title)
+    title = re.sub(r"([,.;:!?]){2,}", r"\\1", title)
+    return title.strip(" -|–—,.;:!?")
+
+
 def title_hash(title):
     norm = re.sub(r"[^a-z0-9]+", "", (title or "").lower())
     if len(norm) < 8:
@@ -355,7 +365,7 @@ def enqueue(conn, site_name, base, items):
         raw_title = it.get("title")
         if isinstance(raw_title, dict):
             raw_title = raw_title.get("rendered") or raw_title.get("raw") or ""
-        title = clean_text(str(raw_title or ""))
+        title = clean_title(raw_title)
         date = it.get("date") or ""
         url = (it.get("link") or "").strip()
         if not url:
@@ -1111,7 +1121,7 @@ async def process_post(conn, cfg, row, base, dry, client, chat):
     site_name, pid, url, title, date, attempts = row
     site = site_cfg(cfg, site_name)
     d = await asyncio.to_thread(fetch_detail, site, base, pid, url or "")
-    title = (d.get("title") or title or "").strip()
+    title = clean_title(d.get("title") or title or "")
     if is_wp(site):
         url = d.get("link") or url
     else:
