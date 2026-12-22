@@ -12,6 +12,7 @@ import asyncio
 import base64
 import hashlib
 import html as html_mod
+import mimetypes
 import os
 import re
 import shutil
@@ -887,39 +888,140 @@ async def find_marker_message(client, chat, marker, limit=500):
     return None
 
 
-async def tg_send_title(client, chat, title, marker, cfg=None):
+def bot_api_request(token, method, data=None, files=None, timeout=180):
+    """Call Telegram Bot API without ever logging the bot token."""
+    url = f"https://api.telegram.org/bot{token}/{method}"
+    response = requests.post(url, data=data or {}, files=files, timeout=timeout)
+    try:
+        payload = response.json()
+    except ValueError as e:
+        raise RuntimeError(f"Telegram Bot API {method}: invalid response (HTTP {response.status_code})") from e
+    if not response.ok or not payload.get("ok"):
+        description = payload.get("description") or f"HTTP {response.status_code}"
+        raise RuntimeError(f"Telegram Bot API {method} failed: {description}")
+    return payload.get("result")
+
+
+def _bot_send_title(token, chat_id, title, marker, cfg=None):
     tg = (cfg or {}).get("telegram") or {}
     wm = str(tg.get("watermark") or "").strip()
     link = str(tg.get("watermark_link") or "").strip()
     title = clean_title(title)
-    text = f'<b>{html_mod.escape(title or "")}</b>'
+    body = f'<b>{html_mod.escape(title or "")}</b>'
     if wm:
         if link:
-            text += f'\n<a href="{html_mod.escape(link)}">{html_mod.escape(wm)}</a>'
+            body += f'\n<a href="{html_mod.escape(link)}">{html_mod.escape(wm)}</a>'
         else:
-            text += f"\n{html_mod.escape(wm)}"
-    text += hidden_marker(marker)
-    return await client.send_message(chat, text, parse_mode="html", link_preview=False)
+            body += f"\n{html_mod.escape(wm)}"
+    body += hidden_marker(marker)
+    return bot_api_request(
+        token, "sendMessage",
+        data={
+            "chat_id": str(chat_id),
+            "text": body,
+            "parse_mode": "HTML",
+            "disable_web_page_preview": "true",
+        },
+    )
 
 
-async def tg_send_media(client, chat, paths, delay=0.0, force_document=False, marker_prefix="media"):
-    # Isang stable marker bawat album chunk para safe ang retry per-step.
-    kw = {"force_document": True} if force_document else {"supports_streaming": True}
+async def tg_send_title(token, chat_id, title, marker, cfg=None):
+    return await asyncio.to_thread(_bot_send_title, token, chat_id, title, marker, cfg)
+
+
+def _bot_media_type(path, force_document=False):
+    if force_document:
+        return "document"
+    ext = os.path.splitext(path)[1].lower()
+    if ext in (".jpg", ".jpeg", ".png", ".webp"):
+        return "photo"
+    if ext in (".mp4", ".m4v", ".mov"):
+        return "video"
+    return "document"
+
+
+def _bot_send_media_group(token, chat_id, paths, force_document, caption):
+    media = []
+    files = {}
+    handles = []
+    try:
+        for i, path in enumerate(paths):
+            kind = _bot_media_type(path, force_document=force_document)
+            size = os.path.getsize(path)
+            limit = 10 * 1024 * 1024 if kind == "photo" else 50 * 1024 * 1024
+            if size > limit:
+                raise RuntimeError(
+                    f"File too large for Telegram Bot API ({size / 1024 / 1024:.1f} MB; "
+                    f"limit {limit / 1024 / 1024:.0f} MB): {os.path.basename(path)}"
+                )
+            fh = open(path, "rb")
+            handles.append(fh)
+            attach_name = f"file{i}"
+            item = {"type": kind, "media": f"attach://{attach_name}"}
+            if i == 0:
+                item["caption"] = caption
+            media.append(item)
+            mime = mimetypes.guess_type(path)[0] or "application/octet-stream"
+            files[attach_name] = (os.path.basename(path), fh, mime)
+
+        result = bot_api_request(
+            token, "sendMediaGroup",
+            data={"chat_id": str(chat_id), "media": json.dumps(media)},
+            files=files,
+            timeout=300,
+        )
+        return result
+    finally:
+        for fh in handles:
+            try:
+                fh.close()
+            except Exception:
+                pass
+
+
+def _bot_send_single_media(token, chat_id, path, force_document, caption):
+    kind = _bot_media_type(path, force_document=force_document)
+    size = os.path.getsize(path)
+    limit = 10 * 1024 * 1024 if kind == "photo" else 50 * 1024 * 1024
+    if size > limit:
+        raise RuntimeError(
+            f"File too large for Telegram Bot API ({size / 1024 / 1024:.1f} MB; "
+            f"limit {limit / 1024 / 1024:.0f} MB): {os.path.basename(path)}"
+        )
+    method = {"photo": "sendPhoto", "video": "sendVideo", "document": "sendDocument"}[kind]
+    field = {"photo": "photo", "video": "video", "document": "document"}[kind]
+    mime = mimetypes.guess_type(path)[0] or "application/octet-stream"
+    with open(path, "rb") as fh:
+        result = bot_api_request(
+            token, method,
+            data={"chat_id": str(chat_id), "caption": caption},
+            files={field: (os.path.basename(path), fh, mime)},
+            timeout=300,
+        )
+    return [result]
+
+
+async def tg_send_media(token, chat_id, paths, delay=0.0, force_document=False, marker_prefix="media"):
+    # Isang stable marker bawat chunk para ma-reconcile ang uncertain sends sa history.
     groups = list(chunks(paths, 10))
     sent = []
-    for i, g in enumerate(groups):
+    for i, group in enumerate(groups):
         if i and delay:
             await asyncio.sleep(delay)
-        marker = f"{marker_prefix}:{i + 1}"
         batch_label = f"({i + 1}/{len(groups)}) " if len(groups) > 1 else ""
-        cap = batch_label + hidden_marker(marker_prefix) + hidden_marker(f":{i + 1}")
-        payload = g[0] if len(g) == 1 else g
-        t0 = time.monotonic()
-        result = await client.send_file(chat, payload, caption=cap, **kw)
-        sent.extend([m.id for m in result] if isinstance(result, (list, tuple)) else [result.id])
-        log(f"  [tg] album {i + 1}/{len(groups)}: {len(g)} items, {time.monotonic() - t0:.0f}s")
+        caption = batch_label + hidden_marker(marker_prefix) + hidden_marker(f":{i + 1}")
+        started = time.monotonic()
+        if len(group) == 1:
+            result = await asyncio.to_thread(
+                _bot_send_single_media, token, chat_id, group[0], force_document, caption
+            )
+        else:
+            result = await asyncio.to_thread(
+                _bot_send_media_group, token, chat_id, group, force_document, caption
+            )
+        sent.extend(int(item["message_id"]) for item in result)
+        log(f"  [tg-bot] media chunk {i + 1}/{len(groups)}: {len(group)} items, {time.monotonic() - started:.0f}s")
     return sent
-
 
 def _srcset_best(tag):
     m = re.search(r'srcset=["\']([^"\']+)["\']', tag, re.I)
@@ -1125,7 +1227,7 @@ def is_dup_title(conn, title):
     return conn.execute("SELECT 1 FROM titles WHERE title_hash=?", (h,)).fetchone() is not None
 
 
-async def process_post(conn, cfg, row, base, dry, client, chat):
+async def process_post(conn, cfg, row, base, dry, client, chat, bot_token, bot_chat_id):
     site_name, pid, url, title, date, attempts = row
     site = site_cfg(cfg, site_name)
     d = await asyncio.to_thread(fetch_detail, site, base, pid, url or "")
@@ -1175,8 +1277,8 @@ async def process_post(conn, cfg, row, base, dry, client, chat):
             else:
                 set_step(conn, site_name, pid, title_key, "sending")
                 try:
-                    msg = await tg_send_title(client, chat, title, title_marker, cfg=cfg)
-                    set_step(conn, site_name, pid, title_key, "sent", [msg.id])
+                    msg = await tg_send_title(bot_token, bot_chat_id, title, title_marker, cfg=cfg)
+                    set_step(conn, site_name, pid, title_key, "sent", [int(msg["message_id"])])
                 except Exception as e:
                     # Do not immediately resend: next run first reconciles marker.
                     set_step(conn, site_name, pid, title_key, "uncertain", error=str(e))
@@ -1207,7 +1309,7 @@ async def process_post(conn, cfg, row, base, dry, client, chat):
                 set_step(conn, site_name, pid, step_key, "sending")
                 try:
                     sent_ids = await tg_send_media(
-                        client, chat, path_group, delay=delay, force_document=force_doc,
+                        bot_token, bot_chat_id, path_group, delay=delay, force_document=force_doc,
                         marker_prefix=marker,
                     )
                     set_step(conn, site_name, pid, step_key, "sent", sent_ids)
@@ -1244,7 +1346,18 @@ async def run_all(cfg):
     client = None
     chat = None
     recent = []
+    bot_token = (os.environ.get("BOT_TOKEN") or "").strip()
+    bot_chat_id = (
+        os.environ.get("TG_CHAT_ID", "").strip()
+        or os.environ.get("TG_CHANNEL_ID", "").strip()
+        or os.environ.get("TG_GROUP_ID", "").strip()
+        or str((cfg.get("telegram") or {}).get("group") or "").strip()
+    )
     if not dry:
+        if not bot_token:
+            raise RuntimeError("Kulang ang BOT_TOKEN secret; hindi maaaring mag-send gamit ang Bot API.")
+        if not bot_chat_id:
+            raise RuntimeError("Kulang ang TG_CHAT_ID/TG_GROUP_ID destination para sa Bot API.")
         client, chat = await connect_telegram(cfg)
         recent = await load_recent_texts(client, chat, limit=500)
 
@@ -1271,7 +1384,7 @@ async def run_all(cfg):
                 log(f"[skip] {site_name}#{pid} nakita na sa chat (recent messages)")
                 continue
             try:
-                ok, final_url = await process_post(conn, cfg, row, base, dry, client, chat)
+                ok, final_url = await process_post(conn, cfg, row, base, dry, client, chat, bot_token, bot_chat_id)
                 err = ""
             except Exception as e:
                 ok, err = False, f"{type(e).__name__}: {e}"
