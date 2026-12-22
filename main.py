@@ -892,7 +892,12 @@ async def find_marker_message(client, chat, marker, limit=500):
 def bot_api_request(token, method, data=None, files=None, timeout=180):
     """Call Telegram Bot API without ever logging the bot token."""
     url = f"https://api.telegram.org/bot{token}/{method}"
-    response = requests.post(url, data=data or {}, files=files, timeout=timeout)
+    try:
+        response = requests.post(url, data=data or {}, files=files, timeout=timeout)
+    except Exception as e:
+        # Requests exceptions may include the request URL, which contains the bot token.
+        safe_error = str(e).replace(token, "[redacted]")
+        raise RuntimeError(f"Telegram Bot API {method} request error: {safe_error}") from None
     try:
         payload = response.json()
     except ValueError as e:
