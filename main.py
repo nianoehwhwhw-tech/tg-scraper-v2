@@ -908,6 +908,22 @@ def bot_api_request(token, method, data=None, files=None, timeout=180):
     return payload.get("result")
 
 
+def bot_api_preflight(token, chat_id):
+    """Read-only validation: verify token and that the bot can post as channel admin."""
+    me = bot_api_request(token, "getMe")
+    member = bot_api_request(
+        token, "getChatMember",
+        data={"chat_id": str(chat_id), "user_id": str(me["id"])},
+    )
+    status = (member or {}).get("status")
+    if status not in ("administrator", "creator"):
+        raise RuntimeError(
+            f"Telegram bot @{me.get('username', 'unknown')} is not an admin "
+            f"in destination chat (status={status or 'unknown'})."
+        )
+    log(f"[tg-bot] token valid; @{me.get('username', 'unknown')} is {status} in destination")
+
+
 def _bot_send_title(token, chat_id, title, marker, cfg=None):
     tg = (cfg or {}).get("telegram") or {}
     wm = str(tg.get("watermark") or "").strip()
@@ -1364,6 +1380,7 @@ async def run_all(cfg):
             raise RuntimeError("Kulang ang BOT_TOKEN secret; hindi maaaring mag-send gamit ang Bot API.")
         if not bot_chat_id:
             raise RuntimeError("Kulang ang TG_CHAT_ID/TG_GROUP_ID destination para sa Bot API.")
+        await asyncio.to_thread(bot_api_preflight, bot_token, bot_chat_id)
         client, chat = await connect_telegram(cfg)
         recent = await load_recent_texts(client, chat, limit=500)
 
