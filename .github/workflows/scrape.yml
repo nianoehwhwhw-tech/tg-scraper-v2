@@ -8,6 +8,11 @@ on:
       dry_run:
         description: "Dry run (walang send sa Telegram; scraped files lang)"
         type: boolean
+        default: true
+      approve_live_send:
+        description: "APPROVE: payagan ang live Telegram posting (Local Bot API lang)"
+        type: boolean
+        required: true
         default: false
       only_sites:
         description: "Comma-separated site names (blank = lahat), hal. hunkypinoy"
@@ -140,6 +145,18 @@ jobs:
           echo "Local Bot API server is reachable. Server startup did not authenticate the bot."
           docker logs --tail 20 local-bot-api
 
+      - name: Guard approved live sending (Local Bot API only)
+        if: github.event_name == 'workflow_dispatch' && github.event.inputs.approve_live_send == 'true' && github.event.inputs.dry_run != 'true'
+        env:
+          LOCAL_ENABLED: ${{ vars.ENABLE_LOCAL_BOT_API }}
+          LOCAL_LIVE_ENABLED: ${{ vars.ENABLE_LOCAL_BOT_API_LIVE }}
+          MIGRATION_APPROVED: ${{ vars.LOCAL_BOT_API_MIGRATION_APPROVED }}
+        run: |
+          if [ "$LOCAL_ENABLED" != "true" ] || [ "$LOCAL_LIVE_ENABLED" != "true" ] || [ "$MIGRATION_APPROVED" != "true" ]; then
+            echo "::error::Live sending blocked. Kailangan true ang ENABLE_LOCAL_BOT_API, ENABLE_LOCAL_BOT_API_LIVE, at LOCAL_BOT_API_MIGRATION_APPROVED. Walang cloud Bot API fallback."
+            exit 1
+          fi
+
       - name: Guard Local Bot API live mode
         if: vars.ENABLE_LOCAL_BOT_API_LIVE == 'true' && github.event.inputs.dry_run != 'true'
         env:
@@ -161,11 +178,11 @@ jobs:
           TG_API_HASH: ${{ secrets.TG_API_HASH || secrets.API_HASH }}
           TG_SESSION: ${{ secrets.TG_SESSION }}
           BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
-          BOT_API_BASE_URL: ${{ vars.ENABLE_LOCAL_BOT_API == 'true' && vars.ENABLE_LOCAL_BOT_API_LIVE == 'true' && vars.LOCAL_BOT_API_MIGRATION_APPROVED == 'true' && github.event.inputs.dry_run != 'true' && 'http://127.0.0.1:8081' || 'https://api.telegram.org' }}
-          BOT_API_LOCAL: ${{ vars.ENABLE_LOCAL_BOT_API == 'true' && vars.ENABLE_LOCAL_BOT_API_LIVE == 'true' && vars.LOCAL_BOT_API_MIGRATION_APPROVED == 'true' && github.event.inputs.dry_run != 'true' && 'true' || 'false' }}
+          BOT_API_BASE_URL: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.approve_live_send == 'true' && github.event.inputs.dry_run != 'true' && vars.ENABLE_LOCAL_BOT_API == 'true' && vars.ENABLE_LOCAL_BOT_API_LIVE == 'true' && vars.LOCAL_BOT_API_MIGRATION_APPROVED == 'true' && 'http://127.0.0.1:8081' || 'https://api.telegram.org' }}
+          BOT_API_LOCAL: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.approve_live_send == 'true' && github.event.inputs.dry_run != 'true' && vars.ENABLE_LOCAL_BOT_API == 'true' && vars.ENABLE_LOCAL_BOT_API_LIVE == 'true' && vars.LOCAL_BOT_API_MIGRATION_APPROVED == 'true' && 'true' || 'false' }}
           TG_CHAT_ID: ${{ secrets.TG_CHAT_ID }}
           TG_GROUP_ID: ${{ secrets.TG_GROUP_ID }}
-          DRY_RUN: ${{ github.event.inputs.dry_run }}
+          DRY_RUN: ${{ github.event_name == 'schedule' || github.event.inputs.dry_run == 'true' || github.event.inputs.approve_live_send != 'true' }}
           ONLY_SITES: ${{ github.event.inputs.only_sites }}
           MAX_POSTS_PER_RUN: ${{ github.event.inputs.max_posts }}
           MAX_VIDEOS_PER_POST: ${{ github.event.inputs.max_videos }}
