@@ -140,6 +140,21 @@ jobs:
           echo "Local Bot API server is reachable. Server startup did not authenticate the bot."
           docker logs --tail 20 local-bot-api
 
+      - name: Guard Local Bot API live mode
+        if: vars.ENABLE_LOCAL_BOT_API_LIVE == 'true' && github.event.inputs.dry_run != 'true'
+        env:
+          LOCAL_ENABLED: ${{ vars.ENABLE_LOCAL_BOT_API }}
+          MIGRATION_APPROVED: ${{ vars.LOCAL_BOT_API_MIGRATION_APPROVED }}
+        run: |
+          if [ "$LOCAL_ENABLED" != "true" ]; then
+            echo "::error::Local live mode is enabled but ENABLE_LOCAL_BOT_API is not true. Refusing to fall back to the cloud Bot API."
+            exit 1
+          fi
+          if [ "$MIGRATION_APPROVED" != "true" ]; then
+            echo "::error::Local Bot API migration is not approved. No cloud fallback will be allowed in requested local live mode."
+            exit 1
+          fi
+
       - name: Run scraper
         env:
           TG_API_ID: ${{ secrets.TG_API_ID || secrets.API_ID }}
