@@ -95,7 +95,7 @@ jobs:
           ls -la ~/.cache/camoucat
 
       - name: Restore encrypted Local Bot API state (opt-in)
-        if: vars.ENABLE_LOCAL_BOT_API == 'true' && github.event.inputs.dry_run == 'true'
+        if: vars.ENABLE_LOCAL_BOT_API == 'true' && (github.event.inputs.dry_run == 'true' || (vars.ENABLE_LOCAL_BOT_API_LIVE == 'true' && vars.LOCAL_BOT_API_MIGRATION_APPROVED == 'true'))
         env:
           TG_API_HASH: ${{ secrets.TG_API_HASH || secrets.API_HASH }}
         run: |
@@ -108,7 +108,7 @@ jobs:
           fi
 
       - name: Start Local Bot API server for dry-run validation
-        if: vars.ENABLE_LOCAL_BOT_API == 'true' && github.event.inputs.dry_run == 'true'
+        if: vars.ENABLE_LOCAL_BOT_API == 'true' && (github.event.inputs.dry_run == 'true' || (vars.ENABLE_LOCAL_BOT_API_LIVE == 'true' && vars.LOCAL_BOT_API_MIGRATION_APPROVED == 'true'))
         env:
           TG_API_ID: ${{ secrets.TG_API_ID || secrets.API_ID }}
           TG_API_HASH: ${{ secrets.TG_API_HASH || secrets.API_HASH }}
@@ -146,6 +146,8 @@ jobs:
           TG_API_HASH: ${{ secrets.TG_API_HASH || secrets.API_HASH }}
           TG_SESSION: ${{ secrets.TG_SESSION }}
           BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
+          BOT_API_BASE_URL: ${{ vars.ENABLE_LOCAL_BOT_API == 'true' && vars.ENABLE_LOCAL_BOT_API_LIVE == 'true' && vars.LOCAL_BOT_API_MIGRATION_APPROVED == 'true' && github.event.inputs.dry_run != 'true' && 'http://127.0.0.1:8081' || 'https://api.telegram.org' }}
+          BOT_API_LOCAL: ${{ vars.ENABLE_LOCAL_BOT_API == 'true' && vars.ENABLE_LOCAL_BOT_API_LIVE == 'true' && vars.LOCAL_BOT_API_MIGRATION_APPROVED == 'true' && github.event.inputs.dry_run != 'true' && 'true' || 'false' }}
           TG_CHAT_ID: ${{ secrets.TG_CHAT_ID }}
           TG_GROUP_ID: ${{ secrets.TG_GROUP_ID }}
           DRY_RUN: ${{ github.event.inputs.dry_run }}
@@ -155,7 +157,7 @@ jobs:
         run: python main.py
 
       - name: Save encrypted Local Bot API state (opt-in)
-        if: always() && vars.ENABLE_LOCAL_BOT_API == 'true' && github.event.inputs.dry_run == 'true'
+        if: always() && vars.ENABLE_LOCAL_BOT_API == 'true' && (github.event.inputs.dry_run == 'true' || (vars.ENABLE_LOCAL_BOT_API_LIVE == 'true' && vars.LOCAL_BOT_API_MIGRATION_APPROVED == 'true'))
         env:
           TG_API_HASH: ${{ secrets.TG_API_HASH || secrets.API_HASH }}
         run: |
