@@ -343,6 +343,9 @@ def wp_list(base, page, per_page=100):
     headers = {"Accept": "application/json", "Referer": base + "/"}
     r = http_get(url, params=params, headers=headers, timeout=60)
     if r.status_code == 400:
+        if page == 1:
+            # Huwag itago ang bad request bilang "0 bagong posts" — malinaw na error ito.
+            raise RuntimeError(f"WordPress REST returned HTTP 400 on first page: {r.text[:300]}")
         return [], {"totalPages": max(1, page - 1)}
     if r.status_code == 403:
         guard = next((g for g in SITE_GUARDS.values() if g.matches(url)), None)
@@ -364,6 +367,7 @@ def wp_list(base, page, per_page=100):
     total = int(r.headers.get("X-WP-TotalPages") or 0)
     if not total:
         total = page if len(items) >= per_page else max(1, page - 1)
+    log(f"  [wp] REST page {page}: {len(items)} source items; totalPages={total}")
     return items, {"totalPages": total}
 
 
@@ -412,7 +416,9 @@ def discover(conn, site, cfg):
 
     added = 0
     vids, pg = site_list(site, base, 1)
-    added += enqueue(conn, name, base, vids, queue_type="new")
+    page_one_added = enqueue(conn, name, base, vids, queue_type="new")
+    added += page_one_added
+    log(f"[discover-detail] {name}: source_items={len(vids)}, newly_queued={page_one_added}")
     total_pages = int(pg.get("totalPages") or 0)
 
     if run.get("backfill_enabled", True) and total_pages > 1 and backfill_pages > 0:
