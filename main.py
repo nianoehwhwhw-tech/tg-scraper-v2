@@ -912,6 +912,8 @@ def bot_api_request(token, method, data=None, files=None, timeout=180):
         )
     url = f"{api_base}/bot{token}/{method}"
     max_429_retries = 5
+    max_429_wait_seconds = 900
+    total_429_wait = 0
     for attempt in range(max_429_retries + 1):
         try:
             response = requests.post(url, data=data or {}, files=files, timeout=timeout)
@@ -933,10 +935,10 @@ def bot_api_request(token, method, data=None, files=None, timeout=180):
                 raise RuntimeError(
                     f"Telegram Bot API {method} rate limited (HTTP 429) without a valid retry_after."
                 )
-            if retry_after > 900:
+            if total_429_wait + retry_after > max_429_wait_seconds:
                 raise RuntimeError(
-                    f"Telegram Bot API {method} rate limited; retry_after={retry_after}s exceeds "
-                    "the 15-minute safety wait. Stopping this request."
+                    f"Telegram Bot API {method} rate limited; retry_after={retry_after}s would exceed "
+                    "the 15-minute total safety wait. Stopping this request."
                 )
             if attempt >= max_429_retries:
                 raise RuntimeError(
@@ -952,6 +954,7 @@ def bot_api_request(token, method, data=None, files=None, timeout=180):
                 if hasattr(file_obj, "seek"):
                     file_obj.seek(0)
             time.sleep(retry_after)
+            total_429_wait += retry_after
             continue
 
         try:
