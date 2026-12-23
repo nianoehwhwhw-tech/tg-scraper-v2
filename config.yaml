@@ -12,6 +12,7 @@ telegram:
 
 run:
   max_posts_per_run: 3         # LIMIT: ilang post lang bawat run (anti-spam)
+  new_posts_only: true       # huwag kunin ang lumang pending/backfill queue
   backfill_enabled: true       # ipost din ang old posts (dahan-dahan)
   backfill_pages_per_run: 1    # ilang lumang page ang i-scan bawat run
   queue_limit: 1500            # max pending posts sa DB (para hindi lumaki masyado)
