@@ -116,7 +116,7 @@ jobs:
           fi
 
       - name: Start Local Bot API server (dry-run or approved live mode)
-        if: vars.ENABLE_LOCAL_BOT_API == 'true' && (github.event.inputs.dry_run == 'true' || (vars.ENABLE_LOCAL_BOT_API_LIVE == 'true' && vars.LOCAL_BOT_API_MIGRATION_APPROVED == 'true'))
+        if: vars.ENABLE_LOCAL_BOT_API == 'true' && (github.event_name == 'schedule' || github.event.inputs.dry_run == 'true' || (github.event.inputs.approve_live_send == 'true' && vars.ENABLE_LOCAL_BOT_API_LIVE == 'true' && vars.LOCAL_BOT_API_MIGRATION_APPROVED == 'true'))
         env:
           TG_API_ID: ${{ secrets.TG_API_ID || secrets.API_ID }}
           TG_API_HASH: ${{ secrets.TG_API_HASH || secrets.API_HASH }}
@@ -194,7 +194,7 @@ jobs:
           TG_SESSION: ${{ secrets.TG_SESSION }}
           BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
           BOT_API_BASE_URL: ${{ (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && github.event.inputs.approve_live_send == 'true' && github.event.inputs.dry_run != 'true')) && vars.ENABLE_LOCAL_BOT_API == 'true' && vars.ENABLE_LOCAL_BOT_API_LIVE == 'true' && vars.LOCAL_BOT_API_MIGRATION_APPROVED == 'true' && 'http://127.0.0.1:8081' || 'https://api.telegram.org' }}
-          BOT_API_LOCAL: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.approve_live_send == 'true' && github.event.inputs.dry_run != 'true' && vars.ENABLE_LOCAL_BOT_API == 'true' && vars.ENABLE_LOCAL_BOT_API_LIVE == 'true' && vars.LOCAL_BOT_API_MIGRATION_APPROVED == 'true' && 'true' || 'false' }}
+          BOT_API_LOCAL: ${{ (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && github.event.inputs.approve_live_send == 'true' && github.event.inputs.dry_run != 'true')) && vars.ENABLE_LOCAL_BOT_API == 'true' && vars.ENABLE_LOCAL_BOT_API_LIVE == 'true' && vars.LOCAL_BOT_API_MIGRATION_APPROVED == 'true' && 'true' || 'false' }}
           TG_CHAT_ID: ${{ secrets.TG_CHAT_ID }}
           TG_GROUP_ID: ${{ secrets.TG_GROUP_ID }}
           DRY_RUN: ${{ github.event_name != 'schedule' && (github.event.inputs.dry_run == 'true' || (github.event.inputs.approve_live_send != 'true')) }}
