@@ -911,20 +911,57 @@ def bot_api_request(token, method, data=None, files=None, timeout=180):
             "(BOT_API_BASE_URL must be http://127.0.0.1:8081); fail-closed para hindi mag-cloud fallback."
         )
     url = f"{api_base}/bot{token}/{method}"
-    try:
-        response = requests.post(url, data=data or {}, files=files, timeout=timeout)
-    except Exception as e:
-        # Requests exceptions may include the request URL, which contains the bot token.
-        safe_error = str(e).replace(token, "[redacted]")
-        raise RuntimeError(f"Telegram Bot API {method} request error: {safe_error}") from None
-    try:
-        payload = response.json()
-    except ValueError as e:
-        raise RuntimeError(f"Telegram Bot API {method}: invalid response (HTTP {response.status_code})") from e
-    if not response.ok or not payload.get("ok"):
-        description = payload.get("description") or f"HTTP {response.status_code}"
-        raise RuntimeError(f"Telegram Bot API {method} failed: {description}")
-    return payload.get("result")
+    max_429_retries = 5
+    for attempt in range(max_429_retries + 1):
+        try:
+            response = requests.post(url, data=data or {}, files=files, timeout=timeout)
+        except Exception as e:
+            # Requests exceptions may include the request URL, which contains the bot token.
+            safe_error = str(e).replace(token, "[redacted]")
+            raise RuntimeError(f"Telegram Bot API {method} request error: {safe_error}") from None
+
+        # Telegram explicitly rejected this request with 429, so retrying after
+        # retry_after is safe. Do not retry timeouts or other ambiguous failures.
+        if response.status_code == 429:
+            try:
+                payload = response.json()
+            except ValueError:
+                payload = {}
+            parameters = payload.get("parameters") or {}
+            retry_after = parameters.get("retry_after")
+            if not isinstance(retry_after, (int, float)) or retry_after < 0:
+                raise RuntimeError(
+                    f"Telegram Bot API {method} rate limited (HTTP 429) without a valid retry_after."
+                )
+            if retry_after > 900:
+                raise RuntimeError(
+                    f"Telegram Bot API {method} rate limited; retry_after={retry_after}s exceeds "
+                    "the 15-minute safety wait. Stopping this request."
+                )
+            if attempt >= max_429_retries:
+                raise RuntimeError(
+                    f"Telegram Bot API {method} remained rate limited after {max_429_retries} retries."
+                )
+            log(
+                f"[tg-bot] {method} rate limited (429); waiting {retry_after:g}s "
+                f"before retry {attempt + 1}/{max_429_retries}"
+            )
+            # Rewind multipart uploads before resubmitting the same rejected request.
+            for value in (files or {}).values():
+                file_obj = value[1] if isinstance(value, tuple) and len(value) > 1 else value
+                if hasattr(file_obj, "seek"):
+                    file_obj.seek(0)
+            time.sleep(retry_after)
+            continue
+
+        try:
+            payload = response.json()
+        except ValueError as e:
+            raise RuntimeError(f"Telegram Bot API {method}: invalid response (HTTP {response.status_code})") from e
+        if not response.ok or not payload.get("ok"):
+            description = payload.get("description") or f"HTTP {response.status_code}"
+            raise RuntimeError(f"Telegram Bot API {method} failed: {description}")
+        return payload.get("result")
 
 
 def bot_api_preflight(token, chat_id):
