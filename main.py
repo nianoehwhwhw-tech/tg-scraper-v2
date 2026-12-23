@@ -1266,16 +1266,13 @@ def claim_next(conn, cfg):
     # I-recover ang interrupted posts. Per-step records below prevent re-sending
     # already-confirmed Telegram messages; ambiguous sends are checked by marker.
     want = only_sites()
-    # New-only mode: old backlog remains pending and is never claimed for sending.
-    new_only = bool((cfg.get("run") or {}).get("new_posts_only", True))
+    # Both queues are eligible; new posts always take priority over backlog.
     sql = "SELECT site, post_id, url, title, date, attempts FROM posts WHERE status IN ('pending','sending')"
-    if new_only:
-        sql += " AND queue_type='new'"
     params = []
     if want:
         sql += " AND site IN (%s)" % ",".join("?" for _ in want)
         params += sorted(want)
-    sql += " ORDER BY date DESC, post_id DESC LIMIT ?"
+    sql += " ORDER BY CASE WHEN queue_type='new' THEN 0 ELSE 1 END, date DESC, post_id DESC LIMIT ?"
     params.append(max_posts)
     rows = conn.execute(sql, params).fetchall()
     for r in rows:
