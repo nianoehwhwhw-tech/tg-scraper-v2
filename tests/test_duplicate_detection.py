@@ -16,6 +16,15 @@ class RecentTitleHashTests(unittest.TestCase):
             "Drei Simpelo",
         )
 
+    def test_removes_content_video_promotional_phrase_and_alter(self):
+        self.assertEqual(
+            clean_title("KALEL Alter Jakol Content Videos Watch Free Pinoy Porn"),
+            "KALEL",
+        )
+
+    def test_removes_alter_case_insensitively(self):
+        self.assertEqual(clean_title("KALEL aLtEr"), "KALEL")
+
     def test_extracts_title_from_first_line_only(self):
         title = "Sample New Post Title"
         hashes = recent_title_hashes([
