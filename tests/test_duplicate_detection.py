@@ -1,9 +1,21 @@
 import unittest
 
-from main import recent_title_hashes, title_hash
+from main import clean_title, recent_title_hashes, title_hash
 
 
 class RecentTitleHashTests(unittest.TestCase):
+    def test_removes_generic_promotional_phrase_from_title(self):
+        self.assertEqual(
+            clean_title("Drei Simpelo Jakol Video Online Watch Free Pinoy Salsal"),
+            "Drei Simpelo",
+        )
+
+    def test_removes_promotional_phrase_case_insensitively(self):
+        self.assertEqual(
+            clean_title("Drei Simpelo JAKOL VIDEO ONLINE WATCH FREE PINOY SALSAL"),
+            "Drei Simpelo",
+        )
+
     def test_extracts_title_from_first_line_only(self):
         title = "Sample New Post Title"
         hashes = recent_title_hashes([
