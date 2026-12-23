@@ -148,6 +148,18 @@ jobs:
           echo "Local Bot API server is reachable. Server startup did not authenticate the bot."
           docker logs --tail 20 local-bot-api
 
+      - name: Verify Local Bot API authentication (getMe only; no posting)
+        if: vars.ENABLE_LOCAL_BOT_API == 'true' && github.event_name == 'workflow_dispatch' && github.event.inputs.dry_run == 'true'
+        env:
+          BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
+        run: |
+          test -n "$BOT_TOKEN" || { echo "::error::Kulang ang BOT_TOKEN secret"; exit 1; }
+          response=$(curl -fsS --max-time 15 "http://127.0.0.1:8081/bot${BOT_TOKEN}/getMe") || {
+            echo "::error::Local Bot API getMe authentication failed."
+            exit 1
+          }
+          python -c 'import json,sys; d=json.load(sys.stdin); assert d.get("ok") is True, d; u=d.get("result", {}); print("Local Bot API authentication OK; bot username: @" + u.get("username", "(unknown)"))' <<< "$response"
+
       - name: Guard approved live sending (Local Bot API only)
         if: github.event_name == 'workflow_dispatch' && github.event.inputs.approve_live_send == 'true' && github.event.inputs.dry_run != 'true'
         env:
