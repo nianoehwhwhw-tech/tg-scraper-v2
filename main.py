@@ -183,6 +183,16 @@ def title_hash(title):
         return None
     return hashlib.sha1(norm.encode("utf-8")).hexdigest()
 
+def recent_title_hashes(messages):
+    """Exact normalized title hashes from Telegram history (first line only)."""
+    hashes = set()
+    for message in messages or []:
+        first_line = (message or "").splitlines()[0].strip() if message else ""
+        h = title_hash(first_line)
+        if h:
+            hashes.add(h)
+    return hashes
+
 
 def count_pending(conn):
     return conn.execute("SELECT COUNT(*) FROM posts WHERE status='pending'").fetchone()[0]
@@ -1379,6 +1389,7 @@ async def run_all(cfg):
     client = None
     chat = None
     recent = []
+    recent_titles = set()
     bot_token = (os.environ.get("BOT_TOKEN") or "").strip()
     bot_chat_id = (
         os.environ.get("TG_CHAT_ID", "").strip()
@@ -1394,6 +1405,7 @@ async def run_all(cfg):
         await asyncio.to_thread(bot_api_preflight, bot_token, bot_chat_id)
         client, chat = await connect_telegram(cfg)
         recent = await load_recent_texts(client, chat, limit=500)
+        recent_titles = recent_title_hashes(recent)
 
     max_attempts = int((cfg.get("run") or {}).get("max_attempts", 3))
     delay_posts = float((cfg.get("telegram") or {}).get("delay_between_posts", 20) or 0)
@@ -1409,9 +1421,10 @@ async def run_all(cfg):
                 log(f"[budget] lumagpas sa {budget_min:g} min — {len(rest)} post itinabi sa susunod na run")
                 break
             base = site_base(cfg, site_name)
-            if is_dup_title(conn, title):
-                mark_skipped(conn, site_name, pid, "duplicate title")
-                log(f"[skip] {site_name}#{pid} duplicate title")
+            current_title_hash = title_hash(title)
+            if is_dup_title(conn, title) or (current_title_hash and current_title_hash in recent_titles):
+                mark_skipped(conn, site_name, pid, "duplicate title (database or Telegram history)")
+                log(f"[skip] {site_name}#{pid} duplicate title (database or Telegram history)")
                 continue
             if url and any(url in t for t in recent):
                 mark_sent(conn, site_name, pid, title, note="already in chat")
@@ -1430,6 +1443,8 @@ async def run_all(cfg):
                     log(f"[dry] {site_name}#{pid} OK (nanatiling pending)")
                 else:
                     mark_sent(conn, site_name, pid, title)
+                    if current_title_hash:
+                        recent_titles.add(current_title_hash)
                     recent.append(final_url or url or "")
                     log(f"[sent] {site_name}#{pid}")
             elif dry:
