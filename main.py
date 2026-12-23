@@ -1431,6 +1431,28 @@ async def run_all(cfg):
     sites = [s for s in (cfg.get("sites") or []) if not want or (s.get("name") or "").lower() in want]
     log(f"start — dry_run={dry}, sites={len(sites)}" + (f" (ONLY_SITES={','.join(sorted(want))})" if want else ""))
 
+    # Read-only queue diagnostics: explain why discovered posts are not claimable.
+    try:
+        log("[db-diagnostic] records by status and queue_type:")
+        for status, queue_type, total in conn.execute(
+            "SELECT status, queue_type, COUNT(*) FROM posts GROUP BY status, queue_type ORDER BY status, queue_type"
+        ).fetchall():
+            log(f"[db-diagnostic] status={status} queue_type={queue_type} count={total}")
+        pending_new = conn.execute(
+            "SELECT COUNT(*) FROM posts WHERE status IN ('pending','sending') AND queue_type='new'"
+        ).fetchone()[0]
+        pending_backfill = conn.execute(
+            "SELECT COUNT(*) FROM posts WHERE status IN ('pending','sending') AND queue_type='backfill'"
+        ).fetchone()[0]
+        log(f"[db-diagnostic] claimable_new={pending_new}; excluded_backfill={pending_backfill}; new_posts_only={bool((cfg.get('run') or {}).get('new_posts_only', True))}")
+        for site_name, post_id, date, status, queue_type, title in conn.execute(
+            "SELECT site, post_id, date, status, queue_type, title FROM posts "
+            "WHERE status IN ('pending','sending') ORDER BY date DESC, post_id DESC LIMIT 10"
+        ).fetchall():
+            log(f"[db-diagnostic] pending_sample site={site_name} id={post_id} date={date} status={status} type={queue_type} title={(title or '')[:90]}")
+    except Exception as diagnostic_error:
+        log(f"[db-diagnostic] ERROR: {type(diagnostic_error).__name__}: {diagnostic_error}")
+
     for site in sites:
         try:
             n = discover(conn, site, cfg)
