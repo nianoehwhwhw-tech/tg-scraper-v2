@@ -1,0 +1,26 @@
+name: Local Bot API authentication test
+
+# Registration-only copy on main.
+# When dispatching, select the render-test branch to run its full workflow.
+# This main-branch copy intentionally performs no migration or Telegram API calls.
+on:
+  workflow_dispatch:
+    inputs:
+      approve_cloud_logout:
+        description: "Approval input (select render-test to run the actual test workflow)"
+        type: boolean
+        required: true
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  registration_only:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Safe registration notice
+        run: |
+          echo "This is only the workflow registration copy on main."
+          echo "No Telegram logout, authentication, or messages were performed."
+          echo "To run the actual workflow, select the render-test branch before dispatching."
