@@ -100,15 +100,29 @@ jobs:
         env:
           BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
         run: |
-          set +x
-          response=$(curl --fail-with-body --silent --show-error --max-time 30 \
-            "http://127.0.0.1:8081/bot${BOT_TOKEN}/getMe")
-          if ! printf '%s' "$response" | jq -e '.ok == true and (.result.id | type == "number")' >/dev/null; then
-            echo "::error::Local Bot API getMe authentication failed. Response details are withheld to avoid exposing sensitive data."
-            exit 1
-          fi
-          printf '%s' "$response" | jq -r '"Authenticated successfully. Bot username: @" + .result.username'
-          echo "Only getMe was called. No messages were sent."
+          python - <<'PY'
+          import os
+          import requests
+
+          token = os.environ["BOT_TOKEN"]
+          try:
+              response = requests.get(
+                  f"http://127.0.0.1:8081/bot{token}/getMe",
+                  timeout=30,
+              )
+              response.raise_for_status()
+              payload = response.json()
+          except Exception:
+              print("::error::Local Bot API getMe authentication failed; details withheld.")
+              raise SystemExit(1)
+
+          if not payload.get("ok") or not isinstance((payload.get("result") or {}).get("id"), int):
+              print("::error::Local Bot API getMe authentication failed; response withheld.")
+              raise SystemExit(1)
+
+          print("Authenticated successfully. Bot username: @" + str(payload["result"].get("username", "unknown")))
+          print("Only getMe was called. No messages were sent.")
+          PY
 
       - name: Stop server and save encrypted state
         if: always()
