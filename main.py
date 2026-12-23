@@ -168,8 +168,14 @@ def init_db(conn):
 
 
 def clean_title(title):
-    """Remove leak-related words from the complete outgoing title."""
+    """Remove generic SEO boilerplate from the outgoing title."""
     title = clean_text(str(title or ""))
+    # Strip the site's repeated promotional suffix, regardless of case or spacing.
+    title = re.sub(
+        r"(?i)\bJakol\s+Video\s+Online\s+Watch\s+Free\s+Pinoy\s+Salsal\b",
+        " ",
+        title,
+    )
     title = re.sub(r"(?i)\bleak(?:s|ed|ing)?\b", " ", title)
     title = re.sub(r"\s+", " ", title)
     title = re.sub(r"\s+([,.;:!?])", r"\1", title)
