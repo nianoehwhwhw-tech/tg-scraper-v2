@@ -94,6 +94,19 @@ jobs:
           printf '{"version":"159.0","release":"beta.48"}\n' > ~/.cache/camoucat/version.json
           ls -la ~/.cache/camoucat
 
+      - name: Restore encrypted Local Bot API state (opt-in)
+        if: vars.ENABLE_LOCAL_BOT_API == 'true'
+        env:
+          TG_API_HASH: ${{ secrets.TG_API_HASH || secrets.API_HASH }}
+        run: |
+          mkdir -p /tmp/tg-bot-api-data
+          git fetch origin bot-api-state:refs/remotes/origin/bot-api-state
+          if git show origin/bot-api-state:bot-api-state.enc > /tmp/bot-api-state.enc 2>/dev/null; then
+            python tools/bot_api_state.py restore --archive /tmp/bot-api-state.enc --destination /tmp/tg-bot-api-data
+          else
+            echo "Walang encrypted state archive pa; first local server run."
+          fi
+
       - name: Run scraper
         env:
           TG_API_ID: ${{ secrets.TG_API_ID || secrets.API_ID }}
@@ -107,6 +120,26 @@ jobs:
           MAX_POSTS_PER_RUN: ${{ github.event.inputs.max_posts }}
           MAX_VIDEOS_PER_POST: ${{ github.event.inputs.max_videos }}
         run: python main.py
+
+      - name: Save encrypted Local Bot API state (opt-in)
+        if: always() && vars.ENABLE_LOCAL_BOT_API == 'true'
+        env:
+          TG_API_HASH: ${{ secrets.TG_API_HASH || secrets.API_HASH }}
+        run: |
+          if [ -z "$(find /tmp/tg-bot-api-data -mindepth 1 -print -quit 2>/dev/null)" ]; then
+            echo "Walang Local Bot API data; hindi mag-o-overwrite ng existing archive."
+            exit 0
+          fi
+          python tools/bot_api_state.py save --source /tmp/tg-bot-api-data --archive /tmp/bot-api-state.enc
+          git worktree add /tmp/bot-api-state-push origin/bot-api-state
+          cp /tmp/bot-api-state.enc /tmp/bot-api-state-push/bot-api-state.enc
+          cd /tmp/bot-api-state-push
+          git config user.name "tg-scraper-bot"
+          git config user.email "actions@github.com"
+          git add bot-api-state.enc
+          if git diff --cached --quiet; then echo "Walang pagbabago sa Bot API state"; exit 0; fi
+          git commit -m "state: encrypted Local Bot API data"
+          git push origin HEAD:bot-api-state
 
       - name: Commit state (posts.db)
         if: always()
