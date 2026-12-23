@@ -107,7 +107,7 @@ jobs:
             echo "Walang encrypted state archive pa; first local server run."
           fi
 
-      - name: Start Local Bot API server for dry-run validation
+      - name: Start Local Bot API server (dry-run or approved live mode)
         if: vars.ENABLE_LOCAL_BOT_API == 'true' && (github.event.inputs.dry_run == 'true' || (vars.ENABLE_LOCAL_BOT_API_LIVE == 'true' && vars.LOCAL_BOT_API_MIGRATION_APPROVED == 'true'))
         env:
           TG_API_ID: ${{ secrets.TG_API_ID || secrets.API_ID }}
@@ -137,7 +137,7 @@ jobs:
             echo "::error::Local Bot API server did not become ready."
             exit 1
           fi
-          echo "Local Bot API server is reachable. Bot token was not used; no migration/login performed."
+          echo "Local Bot API server is reachable. Server startup did not authenticate the bot."
           docker logs --tail 20 local-bot-api
 
       - name: Run scraper
