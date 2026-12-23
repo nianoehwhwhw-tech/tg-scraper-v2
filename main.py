@@ -891,7 +891,10 @@ async def find_marker_message(client, chat, marker, limit=500):
 
 def bot_api_request(token, method, data=None, files=None, timeout=180):
     """Call Telegram Bot API without ever logging the bot token."""
-    url = f"https://api.telegram.org/bot{token}/{method}"
+    api_base = os.environ.get("BOT_API_BASE_URL", "https://api.telegram.org").strip().rstrip("/")
+    if not api_base:
+        api_base = "https://api.telegram.org"
+    url = f"{api_base}/bot{token}/{method}"
     try:
         response = requests.post(url, data=data or {}, files=files, timeout=timeout)
     except Exception as e:
@@ -970,7 +973,8 @@ def _bot_send_media_group(token, chat_id, paths, force_document, caption):
         for i, path in enumerate(paths):
             kind = _bot_media_type(path, force_document=force_document)
             size = os.path.getsize(path)
-            limit = 10 * 1024 * 1024 if kind == "photo" else 50 * 1024 * 1024
+            local_api = os.environ.get("BOT_API_LOCAL", "").strip().lower() in ("1", "true", "yes")
+            limit = 2000 * 1024 * 1024 if local_api else (10 * 1024 * 1024 if kind == "photo" else 50 * 1024 * 1024)
             if size > limit:
                 raise RuntimeError(
                     f"File too large for Telegram Bot API ({size / 1024 / 1024:.1f} MB; "
@@ -1004,7 +1008,8 @@ def _bot_send_media_group(token, chat_id, paths, force_document, caption):
 def _bot_send_single_media(token, chat_id, path, force_document, caption):
     kind = _bot_media_type(path, force_document=force_document)
     size = os.path.getsize(path)
-    limit = 10 * 1024 * 1024 if kind == "photo" else 50 * 1024 * 1024
+    local_api = os.environ.get("BOT_API_LOCAL", "").strip().lower() in ("1", "true", "yes")
+    limit = 2000 * 1024 * 1024 if local_api else (10 * 1024 * 1024 if kind == "photo" else 50 * 1024 * 1024)
     if size > limit:
         raise RuntimeError(
             f"File too large for Telegram Bot API ({size / 1024 / 1024:.1f} MB; "
