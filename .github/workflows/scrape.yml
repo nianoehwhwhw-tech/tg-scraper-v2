@@ -95,7 +95,7 @@ jobs:
           ls -la ~/.cache/camoucat
 
       - name: Restore encrypted Local Bot API state (opt-in)
-        if: vars.ENABLE_LOCAL_BOT_API == 'true'
+        if: vars.ENABLE_LOCAL_BOT_API == 'true' && github.event.inputs.dry_run == 'true'
         env:
           TG_API_HASH: ${{ secrets.TG_API_HASH || secrets.API_HASH }}
         run: |
@@ -152,7 +152,7 @@ jobs:
         run: python main.py
 
       - name: Save encrypted Local Bot API state (opt-in)
-        if: always() && vars.ENABLE_LOCAL_BOT_API == 'true'
+        if: always() && vars.ENABLE_LOCAL_BOT_API == 'true' && github.event.inputs.dry_run == 'true'
         env:
           TG_API_HASH: ${{ secrets.TG_API_HASH || secrets.API_HASH }}
         run: |
