@@ -894,6 +894,12 @@ def bot_api_request(token, method, data=None, files=None, timeout=180):
     api_base = os.environ.get("BOT_API_BASE_URL", "https://api.telegram.org").strip().rstrip("/")
     if not api_base:
         api_base = "https://api.telegram.org"
+    local_mode = os.environ.get("BOT_API_LOCAL", "").strip().lower() in ("1", "true", "yes")
+    if local_mode and api_base != "http://127.0.0.1:8081":
+        raise RuntimeError(
+            "BOT_API_LOCAL=true pero hindi naka-point sa Local Bot API "
+            "(BOT_API_BASE_URL must be http://127.0.0.1:8081); fail-closed para hindi mag-cloud fallback."
+        )
     url = f"{api_base}/bot{token}/{method}"
     try:
         response = requests.post(url, data=data or {}, files=files, timeout=timeout)
