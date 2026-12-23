@@ -23,11 +23,11 @@ NONCE_LEN = 12
 INFO = b"tg-scraper/local-bot-api-state/v1"
 
 
-def encryption_key():
+def encryption_key(salt: bytes):
     secret = os.environ.get("TG_API_HASH", "").strip()
     if len(secret) < 20:
         raise RuntimeError("TG_API_HASH is required to encrypt/decrypt Bot API state.")
-    return HKDF(algorithm=hashes.SHA256(), length=32, salt=None, info=INFO).derive(secret.encode())
+    return HKDF(algorithm=hashes.SHA256(), length=32, salt=salt, info=INFO).derive(secret.encode())
 
 
 def safe_members(tf):
@@ -47,7 +47,7 @@ def save(source: Path, archive: Path):
             tf.add(item, arcname=item.name, recursive=True)
     plaintext = buf.getvalue()
     salt, nonce = secrets.token_bytes(SALT_LEN), secrets.token_bytes(NONCE_LEN)
-    ciphertext = AESGCM(encryption_key()).encrypt(nonce, plaintext, MAGIC + salt)
+    ciphertext = AESGCM(encryption_key(salt)).encrypt(nonce, plaintext, MAGIC + salt)
     archive.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp_name = tempfile.mkstemp(prefix="bot-api-state-", dir=str(archive.parent))
     try:
@@ -71,7 +71,7 @@ def restore(archive: Path, destination: Path):
         raise RuntimeError("Invalid encrypted Bot API state archive.")
     salt = raw[len(MAGIC):len(MAGIC) + SALT_LEN]
     nonce = raw[len(MAGIC) + SALT_LEN:header_len]
-    plaintext = AESGCM(encryption_key()).decrypt(nonce, raw[header_len:], MAGIC + salt)
+    plaintext = AESGCM(encryption_key(salt)).decrypt(nonce, raw[header_len:], MAGIC + salt)
     destination.mkdir(parents=True, exist_ok=True)
     with tarfile.open(fileobj=io.BytesIO(plaintext), mode="r:gz") as tf:
         members = safe_members(tf)
