@@ -156,6 +156,13 @@ jobs:
         env:
           TG_API_HASH: ${{ secrets.TG_API_HASH || secrets.API_HASH }}
         run: |
+          # Stop the server cleanly so its files are flushed before archiving.
+          if docker inspect local-bot-api >/dev/null 2>&1; then
+            docker stop local-bot-api
+          fi
+          # The container creates state files as its own user; make them readable
+          # by the GitHub runner before encryption.
+          sudo chown -R "$(id -u):$(id -g)" /tmp/tg-bot-api-data
           if [ -z "$(find /tmp/tg-bot-api-data -mindepth 1 -print -quit 2>/dev/null)" ]; then
             echo "Walang Local Bot API data; hindi mag-o-overwrite ng existing archive."
             exit 0
