@@ -62,6 +62,9 @@ jobs:
       - name: Install Python deps
         run: pip install -r requirements.txt
 
+      - name: Test duplicate detection
+        run: python -m unittest discover -s tests -v
+
       - name: Install Firefox deps for Camoufox (headless)
         run: |
           if [ ! -f /usr/lib/x86_64-linux-gnu/libgtk-3.so.0 ] && [ ! -f /usr/lib/x86_64-linux-gnu/libgtk-3.so.0t64 ]; then
