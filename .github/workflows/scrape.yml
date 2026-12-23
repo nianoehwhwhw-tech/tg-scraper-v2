@@ -8,12 +8,12 @@ on:
       dry_run:
         description: "Dry run (walang send sa Telegram; scraped files lang)"
         type: boolean
-        default: true
+        default: false
       approve_live_send:
         description: "APPROVE: payagan ang live Telegram posting (Local Bot API lang)"
         type: boolean
         required: true
-        default: false
+        default: true
       only_sites:
         description: "Comma-separated site names (blank = lahat), hal. hunkypinoy"
         type: string
@@ -103,7 +103,7 @@ jobs:
           ls -la ~/.cache/camoucat
 
       - name: Restore encrypted Local Bot API state (opt-in)
-        if: vars.ENABLE_LOCAL_BOT_API == 'true' && (github.event.inputs.dry_run == 'true' || (vars.ENABLE_LOCAL_BOT_API_LIVE == 'true' && vars.LOCAL_BOT_API_MIGRATION_APPROVED == 'true'))
+        if: vars.ENABLE_LOCAL_BOT_API == 'true' && (github.event_name == 'schedule' || github.event.inputs.dry_run == 'true' || (github.event.inputs.approve_live_send == 'true' && vars.ENABLE_LOCAL_BOT_API_LIVE == 'true' && vars.LOCAL_BOT_API_MIGRATION_APPROVED == 'true'))
         env:
           TG_API_HASH: ${{ secrets.TG_API_HASH || secrets.API_HASH }}
         run: |
@@ -149,7 +149,7 @@ jobs:
           docker logs --tail 20 local-bot-api
 
       - name: Verify Local Bot API authentication (getMe only; no posting)
-        if: vars.ENABLE_LOCAL_BOT_API == 'true' && github.event_name == 'workflow_dispatch' && github.event.inputs.dry_run == 'true'
+        if: vars.ENABLE_LOCAL_BOT_API == 'true' && (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && (github.event.inputs.dry_run == 'true' || github.event.inputs.approve_live_send == 'true')))
         env:
           BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
         run: |
@@ -161,7 +161,7 @@ jobs:
           python -c 'import json,sys; d=json.load(sys.stdin); assert d.get("ok") is True, d; u=d.get("result", {}); print("Local Bot API authentication OK; bot username: @" + u.get("username", "(unknown)"))' <<< "$response"
 
       - name: Guard approved live sending (Local Bot API only)
-        if: github.event_name == 'workflow_dispatch' && github.event.inputs.approve_live_send == 'true' && github.event.inputs.dry_run != 'true'
+        if: (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && github.event.inputs.approve_live_send == 'true')) && github.event.inputs.dry_run != 'true'
         env:
           LOCAL_ENABLED: ${{ vars.ENABLE_LOCAL_BOT_API }}
           LOCAL_LIVE_ENABLED: ${{ vars.ENABLE_LOCAL_BOT_API_LIVE }}
@@ -173,7 +173,7 @@ jobs:
           fi
 
       - name: Guard Local Bot API live mode
-        if: vars.ENABLE_LOCAL_BOT_API_LIVE == 'true' && github.event.inputs.dry_run != 'true'
+        if: vars.ENABLE_LOCAL_BOT_API_LIVE == 'true' && (github.event_name == 'schedule' || github.event.inputs.dry_run != 'true')
         env:
           LOCAL_ENABLED: ${{ vars.ENABLE_LOCAL_BOT_API }}
           MIGRATION_APPROVED: ${{ vars.LOCAL_BOT_API_MIGRATION_APPROVED }}
@@ -193,11 +193,11 @@ jobs:
           TG_API_HASH: ${{ secrets.TG_API_HASH || secrets.API_HASH }}
           TG_SESSION: ${{ secrets.TG_SESSION }}
           BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
-          BOT_API_BASE_URL: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.approve_live_send == 'true' && github.event.inputs.dry_run != 'true' && vars.ENABLE_LOCAL_BOT_API == 'true' && vars.ENABLE_LOCAL_BOT_API_LIVE == 'true' && vars.LOCAL_BOT_API_MIGRATION_APPROVED == 'true' && 'http://127.0.0.1:8081' || 'https://api.telegram.org' }}
+          BOT_API_BASE_URL: ${{ (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && github.event.inputs.approve_live_send == 'true' && github.event.inputs.dry_run != 'true')) && vars.ENABLE_LOCAL_BOT_API == 'true' && vars.ENABLE_LOCAL_BOT_API_LIVE == 'true' && vars.LOCAL_BOT_API_MIGRATION_APPROVED == 'true' && 'http://127.0.0.1:8081' || 'https://api.telegram.org' }}
           BOT_API_LOCAL: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.approve_live_send == 'true' && github.event.inputs.dry_run != 'true' && vars.ENABLE_LOCAL_BOT_API == 'true' && vars.ENABLE_LOCAL_BOT_API_LIVE == 'true' && vars.LOCAL_BOT_API_MIGRATION_APPROVED == 'true' && 'true' || 'false' }}
           TG_CHAT_ID: ${{ secrets.TG_CHAT_ID }}
           TG_GROUP_ID: ${{ secrets.TG_GROUP_ID }}
-          DRY_RUN: ${{ github.event_name == 'schedule' || github.event.inputs.dry_run == 'true' || github.event.inputs.approve_live_send != 'true' }}
+          DRY_RUN: ${{ github.event_name != 'schedule' && (github.event.inputs.dry_run == 'true' || (github.event.inputs.approve_live_send != 'true')) }}
           ONLY_SITES: ${{ github.event.inputs.only_sites }}
           MAX_POSTS_PER_RUN: ${{ github.event.inputs.max_posts }}
           MAX_VIDEOS_PER_POST: ${{ github.event.inputs.max_videos }}
