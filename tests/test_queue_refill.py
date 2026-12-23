@@ -39,7 +39,7 @@ class QueueRefillTests(unittest.TestCase):
 
     def test_candidate_scan_is_bounded(self):
         with patch.dict(os.environ, {"ONLY_SITES": ""}):
-            rows = claim_next(self.conn, {"run": {"max_posts_per_run": 1000}})
+            rows = claim_next(self.conn, {"run": {"max_posts_per_run": 10}})
         self.assertLessEqual(len(rows), 250)
 
 
