@@ -1274,7 +1274,10 @@ def site_base(cfg, name):
 
 
 def claim_next(conn, cfg):
-    max_posts = int((cfg.get("run") or {}).get("max_posts_per_run", 3))
+    max_posts = max(1, int((cfg.get("run") or {}).get("max_posts_per_run", 3)))
+    # Mag-scan ng mas maraming candidates kaysa send budget: ang duplicate/already-sent
+    # skips ay hindi dapat umubos sa slots para sa valid na pending backlog.
+    scan_limit = max(max_posts, min(max_posts * 25, 250))
     # I-recover ang interrupted posts. Per-step records below prevent re-sending
     # already-confirmed Telegram messages; ambiguous sends are checked by marker.
     want = only_sites()
@@ -1285,7 +1288,7 @@ def claim_next(conn, cfg):
         sql += " AND site IN (%s)" % ",".join("?" for _ in want)
         params += sorted(want)
     sql += " ORDER BY CASE WHEN queue_type='new' THEN 0 ELSE 1 END, date DESC, post_id DESC LIMIT ?"
-    params.append(max_posts)
+    params.append(scan_limit)
     rows = conn.execute(sql, params).fetchall()
     for r in rows:
         conn.execute("UPDATE posts SET status='sending' WHERE site=? AND post_id=?", (r[0], r[1]))
@@ -1496,8 +1499,18 @@ async def run_all(cfg):
     max_attempts = int((cfg.get("run") or {}).get("max_attempts", 3))
     delay_posts = float((cfg.get("telegram") or {}).get("delay_between_posts", 20) or 0)
 
+    max_posts = max(1, int((cfg.get("run") or {}).get("max_posts_per_run", 3)))
+    completed_posts = 0
+
     try:
         for idx, row in enumerate(rows):
+            if completed_posts >= max_posts:
+                remaining = rows[idx:]
+                for r2 in remaining:
+                    conn.execute("UPDATE posts SET status='pending' WHERE site=? AND post_id=?", (r2[0], r2[1]))
+                conn.commit()
+                log(f"[queue] naabot ang limit na {max_posts} successful posts; {len(remaining)} candidates ibinalik sa pending")
+                break
             site_name, pid, url, title, date, attempts = row
             if budget_min and (time.monotonic() - start_ts) > budget_min * 60:
                 rest = rows[idx:]
@@ -1523,16 +1536,17 @@ async def run_all(cfg):
                 ok, err = False, f"{type(e).__name__}: {e}"
                 log(f"[error] {site_name}#{pid}: {err}")
             if ok:
+                completed_posts += 1
                 if dry:
                     conn.execute("UPDATE posts SET status='pending' WHERE site=? AND post_id=?", (site_name, pid))
                     conn.commit()
-                    log(f"[dry] {site_name}#{pid} OK (nanatiling pending)")
+                    log(f"[dry] {site_name}#{pid} OK (nanatiling pending; {completed_posts}/{max_posts})")
                 else:
                     mark_sent(conn, site_name, pid, title)
                     if current_title_hash:
                         recent_titles.add(current_title_hash)
                     recent.append(final_url or url or "")
-                    log(f"[sent] {site_name}#{pid}")
+                    log(f"[sent] {site_name}#{pid} ({completed_posts}/{max_posts})")
             elif dry:
                 conn.execute("UPDATE posts SET status='pending' WHERE site=? AND post_id=?", (site_name, pid))
                 conn.commit()
