@@ -3,8 +3,8 @@ name: Local Bot API authentication test
 on:
   workflow_dispatch:
     inputs:
-      migration_completed:
-        description: "Confirm: bot token was already logged out from Telegram cloud Bot API and migration wait completed"
+      approve_cloud_logout:
+        description: "Approve the one-time Telegram cloud Bot API logout and 10-minute wait"
         type: boolean
         required: true
         default: false
@@ -24,12 +24,10 @@ jobs:
     steps:
       - name: Require explicit migration gate
         env:
-          MIGRATION_GATE: ${{ vars.LOCAL_BOT_API_MIGRATION_APPROVED }}
-          MIGRATION_INPUT: ${{ inputs.migration_completed }}
+          LOGOUT_APPROVED: ${{ inputs.approve_cloud_logout }}
         run: |
-          if [ "$MIGRATION_GATE" != "true" ] || [ "$MIGRATION_INPUT" != "true" ]; then
-            echo "::error::Blocked. This test requires BOTH the repository variable LOCAL_BOT_API_MIGRATION_APPROVED=true and the manual migration_completed confirmation."
-            echo "Do not enable the gate until the one-time cloud Bot API logOut has been completed manually and the required 10-minute wait has elapsed."
+          if [ "$LOGOUT_APPROVED" != "true" ]; then
+            echo "::error::Blocked. Explicitly approve the one-time cloud Bot API logout in the workflow input."
             exit 1
           fi
 
@@ -48,6 +46,37 @@ jobs:
           test -n "$TG_API_HASH" || { echo "::error::Missing TG_API_HASH/API_HASH secret"; exit 1; }
           test -n "$BOT_TOKEN" || { echo "::error::Missing BOT_TOKEN secret"; exit 1; }
           echo "Required secrets are present. Values will not be printed."
+
+      - name: One-time cloud Bot API logout and mandatory wait
+        env:
+          BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
+        run: |
+          python - <<'PY'
+          import json
+          import os
+          import urllib.request
+
+          token = os.environ["BOT_TOKEN"]
+          request = urllib.request.Request(
+              f"https://api.telegram.org/bot{token}/logOut",
+              data=b"",
+              method="POST",
+          )
+          try:
+              with urllib.request.urlopen(request, timeout=30) as response:
+                  payload = json.loads(response.read().decode("utf-8"))
+          except Exception:
+              print("::error::Cloud Bot API logout request failed; details withheld.")
+              raise SystemExit(1)
+
+          if payload.get("ok") is not True:
+              print("::error::Cloud Bot API did not confirm logout; details withheld.")
+              raise SystemExit(1)
+
+          print("Cloud Bot API confirmed logout. Starting mandatory 10-minute wait.")
+          PY
+          sleep 600
+          echo "10-minute migration wait completed."
 
       - name: Set up Python
         uses: actions/setup-python@v5
