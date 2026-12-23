@@ -126,6 +126,7 @@ CREATE TABLE IF NOT EXISTS posts (
   attempts INTEGER NOT NULL DEFAULT 0,
   error TEXT,
   discovered_at TEXT,
+  queue_type TEXT NOT NULL DEFAULT 'backfill',
   sent_at TEXT,
   PRIMARY KEY (site, post_id)
 );
@@ -159,6 +160,10 @@ def init_db(conn):
     conn.execute("PRAGMA synchronous=FULL")
     conn.execute("PRAGMA busy_timeout=30000")
     conn.executescript(SCHEMA)
+    columns = {row[1] for row in conn.execute("PRAGMA table_info(posts)").fetchall()}
+    if "queue_type" not in columns:
+        # Existing queue rows are conservatively classified as backlog.
+        conn.execute("ALTER TABLE posts ADD COLUMN queue_type TEXT NOT NULL DEFAULT 'backfill'")
     conn.commit()
 
 
@@ -372,7 +377,7 @@ def clean_text(s):
     return html_mod.unescape(re.sub(r"<[^>]+>", "", s or "")).strip()
 
 
-def enqueue(conn, site_name, base, items):
+def enqueue(conn, site_name, base, items, queue_type="backfill"):
     added = 0
     stamp = now_iso()
     for it in items:
@@ -390,9 +395,9 @@ def enqueue(conn, site_name, base, items):
             slug = it.get("slug") or ""
             url = f"{base}/{model}/post/{slug}" if (model and slug) else base
         cur = conn.execute(
-            "INSERT OR IGNORE INTO posts(site, post_id, url, title, date, status, discovered_at) "
-            "VALUES(?,?,?,?,?, 'pending', ?)",
-            (site_name, pid, url, title, date, stamp),
+            "INSERT OR IGNORE INTO posts(site, post_id, url, title, date, status, discovered_at, queue_type) "
+            "VALUES(?,?,?,?,?, 'pending', ?, ?)",
+            (site_name, pid, url, title, date, stamp, queue_type),
         )
         added += 1 if cur.rowcount and cur.rowcount > 0 else 0
     return added
@@ -407,7 +412,7 @@ def discover(conn, site, cfg):
 
     added = 0
     vids, pg = site_list(site, base, 1)
-    added += enqueue(conn, name, base, vids)
+    added += enqueue(conn, name, base, vids, queue_type="new")
     total_pages = int(pg.get("totalPages") or 0)
 
     if run.get("backfill_enabled", True) and total_pages > 1 and backfill_pages > 0:
@@ -419,7 +424,7 @@ def discover(conn, site, cfg):
             if count_pending(conn) >= queue_limit:
                 break
             v2, _p2 = site_list(site, base, page)
-            added += enqueue(conn, name, base, v2)
+            added += enqueue(conn, name, base, v2, queue_type="backfill")
             page += 1
         if not is_dry(cfg):
             conn.execute(
@@ -1255,7 +1260,11 @@ def claim_next(conn, cfg):
     # I-recover ang interrupted posts. Per-step records below prevent re-sending
     # already-confirmed Telegram messages; ambiguous sends are checked by marker.
     want = only_sites()
+    # New-only mode: old backlog remains pending and is never claimed for sending.
+    new_only = bool((cfg.get("run") or {}).get("new_posts_only", True))
     sql = "SELECT site, post_id, url, title, date, attempts FROM posts WHERE status IN ('pending','sending')"
+    if new_only:
+        sql += " AND queue_type='new'"
     params = []
     if want:
         sql += " AND site IN (%s)" % ",".join("?" for _ in want)
