@@ -1,0 +1,136 @@
+name: Local Bot API authentication test
+
+on:
+  workflow_dispatch:
+    inputs:
+      migration_completed:
+        description: "Confirm: bot token was already logged out from Telegram cloud Bot API and migration wait completed"
+        type: boolean
+        required: true
+        default: false
+
+# Serialize with the scraper because both workflows use bot-api-state.
+concurrency:
+  group: tg-scraper
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  authenticate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Require explicit migration gate
+        env:
+          MIGRATION_GATE: ${{ vars.LOCAL_BOT_API_MIGRATION_APPROVED }}
+          MIGRATION_INPUT: ${{ inputs.migration_completed }}
+        run: |
+          if [ "$MIGRATION_GATE" != "true" ] || [ "$MIGRATION_INPUT" != "true" ]; then
+            echo "::error::Blocked. This test requires BOTH the repository variable LOCAL_BOT_API_MIGRATION_APPROVED=true and the manual migration_completed confirmation."
+            echo "Do not enable the gate until the one-time cloud Bot API logOut has been completed manually and the required 10-minute wait has elapsed."
+            exit 1
+          fi
+
+      - uses: actions/checkout@v4
+        with:
+          ref: render-test
+          fetch-depth: 0
+
+      - name: Validate required secrets
+        env:
+          TG_API_ID: ${{ secrets.TG_API_ID || secrets.API_ID }}
+          TG_API_HASH: ${{ secrets.TG_API_HASH || secrets.API_HASH }}
+          BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
+        run: |
+          test -n "$TG_API_ID" || { echo "::error::Missing TG_API_ID/API_ID secret"; exit 1; }
+          test -n "$TG_API_HASH" || { echo "::error::Missing TG_API_HASH/API_HASH secret"; exit 1; }
+          test -n "$BOT_TOKEN" || { echo "::error::Missing BOT_TOKEN secret"; exit 1; }
+          echo "Required secrets are present. Values will not be printed."
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install state encryption dependency
+        run: pip install "cryptography>=42.0.8"
+
+      - name: Restore encrypted Local Bot API state
+        env:
+          TG_API_HASH: ${{ secrets.TG_API_HASH || secrets.API_HASH }}
+        run: |
+          mkdir -p /tmp/tg-bot-api-data
+          git fetch origin bot-api-state:refs/remotes/origin/bot-api-state
+          if git show origin/bot-api-state:bot-api-state.enc > /tmp/bot-api-state.enc 2>/dev/null; then
+            python tools/bot_api_state.py restore --archive /tmp/bot-api-state.enc --destination /tmp/tg-bot-api-data
+          else
+            echo "::error::No encrypted Local Bot API state archive found; refusing to authenticate without the migrated state."
+            exit 1
+          fi
+
+      - name: Start Local Bot API server
+        env:
+          TG_API_ID: ${{ secrets.TG_API_ID || secrets.API_ID }}
+          TG_API_HASH: ${{ secrets.TG_API_HASH || secrets.API_HASH }}
+        run: |
+          sudo chown -R 101:101 /tmp/tg-bot-api-data
+          docker pull aiogram/telegram-bot-api:latest
+          docker run -d --name local-bot-api-auth-test \
+            -p 127.0.0.1:8081:8081 \
+            -v /tmp/tg-bot-api-data:/var/lib/telegram-bot-api \
+            -e TELEGRAM_API_ID="$TG_API_ID" \
+            -e TELEGRAM_API_HASH="$TG_API_HASH" \
+            -e TELEGRAM_LOCAL=1 \
+            aiogram/telegram-bot-api:latest
+          ready=0
+          for i in $(seq 1 30); do
+            code=$(curl -sS -o /dev/null -w '%{http_code}' --max-time 2 http://127.0.0.1:8081/ || true)
+            if [ "$code" != "000" ] && [ -n "$code" ]; then ready=1; break; fi
+            sleep 2
+          done
+          if [ "$ready" -ne 1 ]; then
+            docker logs local-bot-api-auth-test || true
+            echo "::error::Local Bot API did not become ready."
+            exit 1
+          fi
+
+      - name: Authenticate bot against Local Bot API (getMe only)
+        env:
+          BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
+        run: |
+          set +x
+          response=$(curl --fail-with-body --silent --show-error --max-time 30 \
+            "http://127.0.0.1:8081/bot${BOT_TOKEN}/getMe")
+          if ! printf '%s' "$response" | jq -e '.ok == true and (.result.id | type == "number")' >/dev/null; then
+            echo "::error::Local Bot API getMe authentication failed. Response details are withheld to avoid exposing sensitive data."
+            exit 1
+          fi
+          printf '%s' "$response" | jq -r '"Authenticated successfully. Bot username: @" + .result.username'
+          echo "Only getMe was called. No messages were sent."
+
+      - name: Stop server and save encrypted state
+        if: always()
+        env:
+          TG_API_HASH: ${{ secrets.TG_API_HASH || secrets.API_HASH }}
+        run: |
+          if docker inspect local-bot-api-auth-test >/dev/null 2>&1; then
+            docker stop local-bot-api-auth-test || true
+          fi
+          if [ -n "$TG_API_HASH" ] && [ -d /tmp/tg-bot-api-data ] && [ -n "$(find /tmp/tg-bot-api-data -mindepth 1 -print -quit 2>/dev/null)" ]; then
+            sudo chown -R "$(id -u):$(id -g)" /tmp/tg-bot-api-data
+            python tools/bot_api_state.py save --source /tmp/tg-bot-api-data --archive /tmp/bot-api-state.enc
+            git worktree add /tmp/bot-api-state-push origin/bot-api-state
+            cp /tmp/bot-api-state.enc /tmp/bot-api-state-push/bot-api-state.enc
+            cd /tmp/bot-api-state-push
+            git config user.name "tg-scraper-bot"
+            git config user.email "actions@github.com"
+            git add bot-api-state.enc
+            if ! git diff --cached --quiet; then
+              git commit -m "state: encrypted Local Bot API data after auth test"
+              git push origin HEAD:bot-api-state
+            fi
+          else
+            echo "No state files to save."
+          fi
