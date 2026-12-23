@@ -4,7 +4,12 @@ on:
   workflow_dispatch:
     inputs:
       approve_cloud_logout:
-        description: "Approve the one-time Telegram cloud Bot API logout and 10-minute wait"
+        description: "Approve the one-time Telegram cloud Bot API logout and 10-minute wait (only for first migration)"
+        type: boolean
+        required: true
+        default: false
+      migration_already_completed:
+        description: "Use only after the cloud logout and 10-minute wait have already succeeded"
         type: boolean
         required: true
         default: false
@@ -25,9 +30,10 @@ jobs:
       - name: Require explicit migration gate
         env:
           LOGOUT_APPROVED: ${{ inputs.approve_cloud_logout }}
+          MIGRATION_ALREADY_COMPLETED: ${{ inputs.migration_already_completed }}
         run: |
-          if [ "$LOGOUT_APPROVED" != "true" ]; then
-            echo "::error::Blocked. Explicitly approve the one-time cloud Bot API logout in the workflow input."
+          if [ "$LOGOUT_APPROVED" != "true" ] && [ "$MIGRATION_ALREADY_COMPLETED" != "true" ]; then
+            echo "::error::Blocked. Approve the first-time logout or confirm it was already completed."
             exit 1
           fi
 
@@ -48,6 +54,7 @@ jobs:
           echo "Required secrets are present. Values will not be printed."
 
       - name: One-time cloud Bot API logout and mandatory wait
+        if: ${{ inputs.migration_already_completed != true }}
         env:
           BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
         run: |
