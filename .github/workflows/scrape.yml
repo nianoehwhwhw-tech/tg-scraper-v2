@@ -107,6 +107,36 @@ jobs:
             echo "Walang encrypted state archive pa; first local server run."
           fi
 
+      - name: Start Local Bot API server for dry-run validation
+        if: vars.ENABLE_LOCAL_BOT_API == 'true' && github.event.inputs.dry_run == 'true'
+        env:
+          TG_API_ID: ${{ secrets.TG_API_ID || secrets.API_ID }}
+          TG_API_HASH: ${{ secrets.TG_API_HASH || secrets.API_HASH }}
+        run: |
+          test -n "$TG_API_ID" || { echo "::error::Kulang ang TG_API_ID/API_ID secret"; exit 1; }
+          test -n "$TG_API_HASH" || { echo "::error::Kulang ang TG_API_HASH/API_HASH secret"; exit 1; }
+          docker pull aiogram/telegram-bot-api:latest
+          docker run -d --name local-bot-api \
+            -p 127.0.0.1:8081:8081 \
+            -v /tmp/tg-bot-api-data:/var/lib/telegram-bot-api \
+            -e TELEGRAM_API_ID="$TG_API_ID" \
+            -e TELEGRAM_API_HASH="$TG_API_HASH" \
+            -e TELEGRAM_LOCAL=1 \
+            aiogram/telegram-bot-api:latest
+          ready=0
+          for i in $(seq 1 30); do
+            code=$(curl -sS -o /dev/null -w '%{http_code}' --max-time 2 http://127.0.0.1:8081/ || true)
+            if [ "$code" != "000" ] && [ -n "$code" ]; then ready=1; break; fi
+            sleep 2
+          done
+          if [ "$ready" -ne 1 ]; then
+            docker logs local-bot-api || true
+            echo "::error::Local Bot API server did not become ready."
+            exit 1
+          fi
+          echo "Local Bot API server is reachable. Bot token was not used; no migration/login performed."
+          docker logs --tail 20 local-bot-api
+
       - name: Run scraper
         env:
           TG_API_ID: ${{ secrets.TG_API_ID || secrets.API_ID }}
