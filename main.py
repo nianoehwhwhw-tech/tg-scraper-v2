@@ -45,15 +45,6 @@ UA = (
 HTTP = requests.Session()
 HTTP.headers.update({"User-Agent": UA, "Accept-Language": "en-US,en;q=0.9"})
 
-# Telethon initConnection identity — pareho dapat sa tools/make_session.py para
-# consistent ang "device" sa bawat run (nakaka-less ng Telegram session flags).
-# Pwedeng palitan via env vars kung kinakailangan.
-TG_DEVICE_MODEL = os.environ.get("TG_DEVICE_MODEL", "Desktop")
-TG_SYSTEM_VERSION = os.environ.get("TG_SYSTEM_VERSION", "Windows 10")
-TG_APP_VERSION = os.environ.get("TG_APP_VERSION", "5.5.0 x64")
-TG_LANG_CODE = "en"
-TG_SYSTEM_LANG_CODE = "en-US"
-
 SITE_GUARDS = {}
 
 FONT_CANDIDATES = [
@@ -808,69 +799,6 @@ async def resolve_chat(client, chat):
     )
 
 
-async def connect_telegram(cfg):
-    from telethon import TelegramClient
-    from telethon.sessions import StringSession
-
-    api_id = os.environ.get("TG_API_ID", "").strip()
-    api_hash = os.environ.get("TG_API_HASH", "").strip()
-    session = os.environ.get("TG_SESSION", "").strip()
-    chat = (
-        os.environ.get("TG_CHAT_ID", "").strip()
-        or os.environ.get("TG_CHANNEL_ID", "").strip()
-        or os.environ.get("TG_GROUP_ID", "").strip()
-        or str((cfg.get("telegram") or {}).get("group") or "").strip()
-    )
-    if not (api_id and api_hash and session and chat):
-        sys.exit("Kulang ang TG_API_ID / TG_API_HASH / TG_SESSION / TG_CHAT_ID.")
-    if re.fullmatch(r"-?\d+", chat):
-        chat = int(chat)
-    client = TelegramClient(
-        StringSession(session),
-        int(api_id),
-        api_hash,
-        device_model=TG_DEVICE_MODEL,
-        system_version=TG_SYSTEM_VERSION,
-        app_version=TG_APP_VERSION,
-        lang_code=TG_LANG_CODE,
-        system_lang_code=TG_SYSTEM_LANG_CODE,
-    )
-    await client.connect()
-    if not await client.is_user_authorized():
-        sys.exit(
-            "Hindi authorized ang TG_SESSION (revoked/expired). "
-            "Gumawa ng bagong session sa PC: python tools/make_session.py, "
-            "tapos i-update ang TG_SESSION secret sa GitHub."
-        )
-    try:
-        chat = await resolve_chat(client, chat)
-    except ValueError as e:
-        await client.disconnect()
-        sys.exit(str(e))
-    log(f"[chat] nahanap ang entity ({type(chat).__name__})")
-    return client, chat
-
-
-async def load_recent_texts(client, chat, limit=500):
-    """Read history successfully before relying on it for duplicate checks.
-
-    Fail closed: a Telegram history error must stop this run, not look like
-    an empty history and accidentally allow a resend.
-    """
-    out = []
-    try:
-        async for m in client.iter_messages(chat, limit=limit):
-            t = m.message or ""
-            if t:
-                out.append(t)
-    except Exception as e:
-        log(f"[error] hindi ma-verify ang recent Telegram messages: {type(e).__name__}: {e}")
-        raise RuntimeError(
-            "Hindi ma-verify ang Telegram history; ihihinto ang run para maiwasan ang duplicate."
-        ) from e
-    return out
-
-
 def chunks(lst, n):
     for i in range(0, len(lst), n):
         yield lst[i:i + n]
@@ -899,27 +827,6 @@ def set_step(conn, site, pid, step_key, status, message_ids=None, error=None):
         (site, pid, step_key, status, ",".join(str(x) for x in (message_ids or [])), now_iso(), (error or "")[:500]),
     )
     conn.commit()
-
-
-async def find_marker_message(client, chat, marker, limit=500):
-    """Return a matching message; return None only after a successful history scan.
-
-    Fail closed if Telegram history cannot be checked, so a temporary API error
-    is never mistaken for proof that sending the post again is safe.
-    """
-    try:
-        async for msg in client.iter_messages(chat, limit=limit):
-            body = (msg.message or "")
-            # Accept old visible markers for recovery, plus new invisible markers.
-            if marker in body or hidden_marker(marker) in body:
-                return msg
-    except Exception as e:
-        log(f"[error] marker reconciliation could not verify chat history: {type(e).__name__}: {e}")
-        raise RuntimeError(
-            "Hindi ma-verify ang Telegram history para sa duplicate protection; "
-            "hindi magre-resend para maiwasan ang duplicate."
-        ) from e
-    return None
 
 
 def bot_api_request(token, method, data=None, files=None, timeout=180):
@@ -1273,13 +1180,37 @@ def site_base(cfg, name):
     return ""
 
 
+def recover_interrupted_posts(conn):
+    """Return pre-send claims to pending and quarantine ambiguous Telegram sends."""
+    rows = conn.execute("SELECT site, post_id FROM posts WHERE status='sending'").fetchall()
+    counts = {"pending": 0, "sent": 0, "uncertain": 0}
+    for site, pid in rows:
+        states = [r[0] for r in conn.execute(
+            "SELECT status FROM post_steps WHERE site=? AND post_id=?", (site, pid)
+        ).fetchall()]
+        if any(x in ("sending", "uncertain") for x in states):
+            conn.execute("UPDATE posts SET status='uncertain', error=? WHERE site=? AND post_id=?",
+                         ("interrupted/ambiguous Telegram send; manual reconciliation required", site, pid))
+            counts["uncertain"] += 1
+        elif states and all(x == "sent" for x in states):
+            conn.execute("UPDATE posts SET status='sent', sent_at=?, error=NULL WHERE site=? AND post_id=?",
+                         (now_iso(), site, pid))
+            counts["sent"] += 1
+        else:
+            conn.execute("UPDATE posts SET status='pending' WHERE site=? AND post_id=?", (site, pid))
+            counts["pending"] += 1
+    conn.commit()
+    if any(counts.values()):
+        log("[recovery] " + ", ".join(f"{k}={v}" for k,v in counts.items()))
+    return counts
+
+
 def claim_next(conn, cfg):
     max_posts = max(1, int((cfg.get("run") or {}).get("max_posts_per_run", 3)))
     # Mag-scan ng mas maraming candidates kaysa send budget: ang duplicate/already-sent
     # skips ay hindi dapat umubos sa slots para sa valid na pending backlog.
     scan_limit = max(max_posts, min(max_posts * 25, 250))
-    # I-recover ang interrupted posts. Per-step records below prevent re-sending
-    # already-confirmed Telegram messages; ambiguous sends are checked by marker.
+    # Interrupted claims are recovered before selecting work.
     want = only_sites()
     # Both queues are eligible; new posts always take priority over backlog.
     sql = "SELECT site, post_id, url, title, date, attempts FROM posts WHERE status IN ('pending','sending')"
@@ -1337,7 +1268,7 @@ def is_dup_title(conn, title):
     return conn.execute("SELECT 1 FROM titles WHERE title_hash=?", (h,)).fetchone() is not None
 
 
-async def process_post(conn, cfg, row, base, dry, client, chat, bot_token, bot_chat_id):
+async def process_post(conn, cfg, row, base, dry, bot_token, bot_chat_id):
     site_name, pid, url, title, date, attempts = row
     site = site_cfg(cfg, site_name)
     d = await asyncio.to_thread(fetch_detail, site, base, pid, url or "")
@@ -1374,25 +1305,21 @@ async def process_post(conn, cfg, row, base, dry, client, chat, bot_token, bot_c
         delay = float((cfg.get("telegram") or {}).get("delay_between_messages", 3) or 0)
         mode = str((cfg.get("media") or {}).get("image_mode") or "jpeg").strip().lower()
 
-        # TITLE step: skip if DB says sent; if DB write was interrupted after
-        # Telegram accepted the send, locate the stable marker in chat history.
+        # Bot API cannot read arbitrary chat history. The database is the
+        # idempotency ledger; ambiguous sends are quarantined, never auto-retried.
         title_key = "title"
         title_marker = step_marker(site_name, pid, title_key)
         step = get_step(conn, site_name, pid, title_key)
+        if step and step[0] in ("sending", "uncertain"):
+            raise RuntimeError("uncertain Telegram title send; manual reconciliation required")
         if not step or step[0] != "sent":
-            existing = await find_marker_message(client, chat, title_marker)
-            if existing:
-                set_step(conn, site_name, pid, title_key, "sent", [existing.id])
-                log(f"  [recover] title already exists (message {existing.id})")
-            else:
-                set_step(conn, site_name, pid, title_key, "sending")
-                try:
-                    msg = await tg_send_title(bot_token, bot_chat_id, title, title_marker, cfg=cfg)
-                    set_step(conn, site_name, pid, title_key, "sent", [int(msg["message_id"])])
-                except Exception as e:
-                    # Do not immediately resend: next run first reconciles marker.
-                    set_step(conn, site_name, pid, title_key, "uncertain", error=str(e))
-                    raise
+            set_step(conn, site_name, pid, title_key, "sending")
+            try:
+                msg = await tg_send_title(bot_token, bot_chat_id, title, title_marker, cfg=cfg)
+                set_step(conn, site_name, pid, title_key, "sent", [int(msg["message_id"])])
+            except Exception as e:
+                set_step(conn, site_name, pid, title_key, "uncertain", error=str(e))
+                raise
 
         groups = []
         if mode in ("jpg", "jpeg"):
@@ -1411,11 +1338,8 @@ async def process_post(conn, cfg, row, base, dry, client, chat, bot_token, bot_c
                 step = get_step(conn, site_name, pid, step_key)
                 if step and step[0] == "sent":
                     continue
-                existing = await find_marker_message(client, chat, marker)
-                if existing:
-                    set_step(conn, site_name, pid, step_key, "sent", [existing.id])
-                    log(f"  [recover] {step_key} already exists (message {existing.id})")
-                    continue
+                if step and step[0] in ("sending", "uncertain"):
+                    raise RuntimeError(f"uncertain Telegram {step_key} send; manual reconciliation required")
                 set_step(conn, site_name, pid, step_key, "sending")
                 try:
                     sent_ids = await tg_send_media(
@@ -1472,13 +1396,10 @@ async def run_all(cfg):
         except Exception as e:
             log(f"[discover] {site.get('name')} ERROR: {type(e).__name__}: {e}")
 
+    recover_interrupted_posts(conn)
     rows = claim_next(conn, cfg)
     log(f"[queue] {len(rows)} post ang ipoproseso ngayong run")
 
-    client = None
-    chat = None
-    recent = []
-    recent_titles = set()
     bot_token = (os.environ.get("BOT_TOKEN") or "").strip()
     bot_chat_id = (
         os.environ.get("TG_CHAT_ID", "").strip()
@@ -1492,9 +1413,6 @@ async def run_all(cfg):
         if not bot_chat_id:
             raise RuntimeError("Kulang ang TG_CHAT_ID/TG_GROUP_ID destination para sa Bot API.")
         await asyncio.to_thread(bot_api_preflight, bot_token, bot_chat_id)
-        client, chat = await connect_telegram(cfg)
-        recent = await load_recent_texts(client, chat, limit=500)
-        recent_titles = recent_title_hashes(recent)
 
     max_attempts = int((cfg.get("run") or {}).get("max_attempts", 3))
     delay_posts = float((cfg.get("telegram") or {}).get("delay_between_posts", 20) or 0)
@@ -1521,16 +1439,12 @@ async def run_all(cfg):
                 break
             base = site_base(cfg, site_name)
             current_title_hash = title_hash(title)
-            if is_dup_title(conn, title) or (current_title_hash and current_title_hash in recent_titles):
-                mark_skipped(conn, site_name, pid, "duplicate title (database or Telegram history)")
-                log(f"[skip] {site_name}#{pid} duplicate title (database or Telegram history)")
-                continue
-            if url and any(url in t for t in recent):
-                mark_sent(conn, site_name, pid, title, note="already in chat")
-                log(f"[skip] {site_name}#{pid} nakita na sa chat (recent messages)")
+            if is_dup_title(conn, title):
+                mark_skipped(conn, site_name, pid, "duplicate title (database)")
+                log(f"[skip] {site_name}#{pid} duplicate title (database)")
                 continue
             try:
-                ok, final_url = await process_post(conn, cfg, row, base, dry, client, chat, bot_token, bot_chat_id)
+                ok, final_url = await process_post(conn, cfg, row, base, dry, bot_token, bot_chat_id)
                 err = ""
             except Exception as e:
                 ok, err = False, f"{type(e).__name__}: {e}"
@@ -1545,20 +1459,26 @@ async def run_all(cfg):
                     mark_sent(conn, site_name, pid, title)
                     if current_title_hash:
                         recent_titles.add(current_title_hash)
-                    recent.append(final_url or url or "")
                     log(f"[sent] {site_name}#{pid} ({completed_posts}/{max_posts})")
             elif dry:
                 conn.execute("UPDATE posts SET status='pending' WHERE site=? AND post_id=?", (site_name, pid))
                 conn.commit()
                 log(f"[dry-fail] {site_name}#{pid}: {err}")
             else:
-                mark_failed(conn, site_name, pid, err, max_attempts)
-                log(f"[failed] {site_name}#{pid} (attempt {attempts + 1}/{max_attempts})")
+                states = [x[0] for x in conn.execute(
+                    "SELECT status FROM post_steps WHERE site=? AND post_id=?", (site_name, pid)
+                ).fetchall()]
+                if any(x in ("sending", "uncertain") for x in states):
+                    conn.execute("UPDATE posts SET status='uncertain', error=? WHERE site=? AND post_id=?",
+                                 ((err or "uncertain Telegram send")[:500], site_name, pid))
+                    conn.commit()
+                    log(f"[uncertain] {site_name}#{pid} quarantined; no automatic resend")
+                else:
+                    mark_failed(conn, site_name, pid, err, max_attempts)
+                    log(f"[failed] {site_name}#{pid} (attempt {attempts + 1}/{max_attempts})")
             if delay_posts and idx < len(rows) - 1:
                 await asyncio.sleep(delay_posts)
     finally:
-        if client:
-            await client.disconnect()
         conn.close()
     log("done")
 
