@@ -784,8 +784,7 @@ def chunks(lst, n):
 
 
 def step_marker(site, pid, step_key):
-    # Stable, searchable marker. It makes a retry after an uncertain RPC result
-    # reconcilable against Telegram history instead of blindly sending again.
+    # Stable internal marker retained in messages for manual identification; no history API lookup.
     safe_site = re.sub(r"[^a-zA-Z0-9_-]", "_", str(site))[:40]
     safe_step = re.sub(r"[^a-zA-Z0-9_-]", "_", str(step_key))[:40]
     return f"[tg-scraper:{safe_site}:{int(pid)}:{safe_step}]"
@@ -1171,11 +1170,10 @@ def recover_interrupted_posts(conn):
             conn.execute("UPDATE posts SET status='uncertain', error=? WHERE site=? AND post_id=?",
                          ("interrupted/ambiguous Telegram send; manual reconciliation required", site, pid))
             counts["uncertain"] += 1
-        elif states and all(x == "sent" for x in states):
-            conn.execute("UPDATE posts SET status='sent', sent_at=?, error=NULL WHERE site=? AND post_id=?",
-                         (now_iso(), site, pid))
-            counts["sent"] += 1
         else:
+            # Even if recorded steps are sent, the previous process may have
+            # stopped before discovering/sending later media groups. Resume:
+            # completed steps are skipped by process_post, missing steps continue.
             conn.execute("UPDATE posts SET status='pending' WHERE site=? AND post_id=?", (site, pid))
             counts["pending"] += 1
     conn.commit()
