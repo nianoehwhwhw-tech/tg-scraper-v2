@@ -1161,7 +1161,7 @@ def site_base(cfg, name):
 def recover_interrupted_posts(conn):
     """Return pre-send claims to pending and quarantine ambiguous Telegram sends."""
     rows = conn.execute("SELECT site, post_id FROM posts WHERE status='sending'").fetchall()
-    counts = {"pending": 0, "sent": 0, "uncertain": 0}
+    counts = {"pending": 0, "uncertain": 0}
     for site, pid in rows:
         states = [r[0] for r in conn.execute(
             "SELECT status FROM post_steps WHERE site=? AND post_id=?", (site, pid)
