@@ -778,27 +778,6 @@ def fetch_videos(cfg, base, detail, tmp, prefix):
     return out
 
 
-async def resolve_chat(client, chat):
-    try:
-        return await client.get_input_entity(chat)
-    except (ValueError, TypeError):
-        pass
-    target = chat if isinstance(chat, int) else None
-    want = "" if target is not None else str(chat).strip().lstrip("@").lower()
-    async for d in client.iter_dialogs():
-        if target is not None and d.id == target:
-            return d.entity
-        if target is None and want:
-            uname = (getattr(d.entity, "username", None) or "").lower()
-            if uname == want or str(d.name or "").strip().lower() == want:
-                return d.entity
-    raise ValueError(
-        f"Hindi nakita ang chat {chat!r} sa dialogs ng account. "
-        "Para sa channel o supergroup, gamitin ang -100... na ID "
-        "o ang @username ng channel."
-    )
-
-
 def chunks(lst, n):
     for i in range(0, len(lst), n):
         yield lst[i:i + n]
@@ -1438,7 +1417,6 @@ async def run_all(cfg):
                 log(f"[budget] lumagpas sa {budget_min:g} min — {len(rest)} post itinabi sa susunod na run")
                 break
             base = site_base(cfg, site_name)
-            current_title_hash = title_hash(title)
             if is_dup_title(conn, title):
                 mark_skipped(conn, site_name, pid, "duplicate title (database)")
                 log(f"[skip] {site_name}#{pid} duplicate title (database)")
@@ -1457,8 +1435,6 @@ async def run_all(cfg):
                     log(f"[dry] {site_name}#{pid} OK (nanatiling pending; {completed_posts}/{max_posts})")
                 else:
                     mark_sent(conn, site_name, pid, title)
-                    if current_title_hash:
-                        recent_titles.add(current_title_hash)
                     log(f"[sent] {site_name}#{pid} ({completed_posts}/{max_posts})")
             elif dry:
                 conn.execute("UPDATE posts SET status='pending' WHERE site=? AND post_id=?", (site_name, pid))
