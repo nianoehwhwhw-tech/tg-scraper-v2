@@ -11,7 +11,7 @@ telegram:
   delay_between_messages: 3    # seconds sa pagitan ng albums (kung >10 media ang post)
 
 run:
-  max_posts_per_run: 1         # LIMIT: isang post bawat oras (conservative anti-flood)
+  max_posts_per_run: 1         # LIMIT: isang post bawat 20-minute test run
   new_posts_only: false      # iproseso rin ang lumang pending/backfill queue; new muna
   backfill_enabled: true       # ipagpatuloy ang pag-discover ng lumang pages
   backfill_pages_per_run: 1    # ilang lumang page ang i-scan bawat run
