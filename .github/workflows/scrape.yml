@@ -156,7 +156,7 @@ jobs:
             echo "::error::Local Bot API getMe authentication failed."
             exit 1
           }
-          python -c 'import json,sys; d=json.load(sys.stdin); assert d.get("ok") is True, d; u=d.get("result", {}); name=u.get("username", ""); print("Local Bot API authentication OK; bot username: @" + name); assert name == "Hunk_Scedule_bot", "Wrong BOT_TOKEN: expected @Hunk_Scedule_bot, got @" + (name or "(unknown)")' <<< "$response"
+          python -c 'import json,sys; d=json.load(sys.stdin); assert d.get("ok") is True, d; u=d.get("result", {}); name=u.get("username", ""); print("Local Bot API authentication OK; bot username: @" + name); assert name == "Hunkypinoytv_bot", "Wrong BOT_TOKEN: expected @Hunkypinoytv_bot, got @" + (name or "(unknown)")' <<< "$response"
 
       - name: Guard approved live sending (Local Bot API only)
         if: (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && github.event.inputs.approve_live_send == 'true')) && github.event.inputs.dry_run != 'true'
