@@ -2,7 +2,7 @@ name: tg-scraper
 
 on:
   schedule:
-    - cron: "10 * * * *"         # every hour at 10 minutes past; GitHub may delay scheduled runs
+    - cron: "17 * * * *"         # every hour at 17 minutes past; GitHub may delay scheduled runs
   workflow_dispatch:
     inputs:
       dry_run:
