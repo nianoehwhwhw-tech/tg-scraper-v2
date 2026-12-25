@@ -52,8 +52,8 @@ async function dispatchScraper(env, source) {
       body: JSON.stringify({
         ref: REF,
         inputs: {
-          dry_run: "true",
-          approve_live_send: "false",
+          dry_run: "false",
+          approve_live_send: "true",
           max_posts: "1"
         }
       })
@@ -63,7 +63,7 @@ async function dispatchScraper(env, source) {
     const detail = await res.text();
     throw new Error("GitHub dispatch failed: HTTP " + res.status + " " + detail.slice(0, 300));
   }
-  return { ok: true, skipped: false, message: "Na-trigger ang dry-run workflow_dispatch.", source };
+  return { ok: true, skipped: false, message: "Na-trigger ang live workflow_dispatch (maximum 1 post).", source };
 }
 
 async function statusText(env) {
@@ -81,7 +81,7 @@ export default {
     const url = new URL(request.url);
 
     if (request.method === "GET" && url.pathname === "/health") {
-      return Response.json({ ok: true, service: "tg-scraper-scheduler", mode: "dry-run-only" });
+      return Response.json({ ok: true, service: "tg-scraper-scheduler", mode: "live-hourly-max-1" });
     }
 
     if (request.method === "POST" && url.pathname === "/telegram/webhook") {
@@ -102,11 +102,11 @@ export default {
           const result = await dispatchScraper(env, "telegram_command");
           await sendTelegram(env, result.skipped
             ? result.message + " Run ID: " + result.run_id
-            : "Manual command accepted. Dry-run lang; walang Telegram post.");
+            : "Manual live run accepted. Maximum 1 post; GitHub Local Bot API guards still apply.");
         } else if (command === "/status") {
           await sendTelegram(env, await statusText(env));
         } else if (command === "/help" || command === "/start") {
-          await sendTelegram(env, "TG Scraper Scheduler\n/run - manual dry-run trigger\n/status - latest GitHub Actions status\n/help - commands\n\nDry-run mode muna; walang live posting.");
+          await sendTelegram(env, "TG Scraper Scheduler\n/run - manual live trigger (max 1 post)\n/status - latest GitHub Actions status\n/help - commands\n\nAutomatic schedule: 1 live post maximum per hour.");
         }
       } catch (error) {
         await sendTelegram(env, "Scheduler error: " + error.message);
@@ -123,7 +123,7 @@ export default {
         const result = await dispatchScraper(env, "cloudflare_cron");
         await sendTelegram(env, result.skipped
           ? "Scheduled check: may active run, hindi nag-dispatch."
-          : "Scheduled dry-run trigger sent to GitHub Actions.");
+          : "Scheduled live trigger sent to GitHub Actions (max 1 post).");
         console.log(JSON.stringify({ event: "scheduled_dispatch", ...result }));
       } catch (error) {
         console.error("Scheduled dispatch failed:", error.message);
