@@ -766,7 +766,7 @@ def make_video(url, dst, wm, cfg, referer=None):
         "-map", "0:v:0", "-map", "0:a?",
         "-c:v", "libx264", "-preset", str(m.get("video_preset", "medium")),
         "-crf", str(m.get("video_crf", 16)), "-pix_fmt", "yuv420p",
-        "-c:a", "copy", "-movflags", "+faststart", dst,
+        "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", dst,
     ]
     p = subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True, text=True)
     if p.returncode != 0:
