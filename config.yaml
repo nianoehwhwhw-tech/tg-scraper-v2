@@ -27,8 +27,8 @@ media:
   image_quality: 90            # JPEG quality (50-95)
   max_images_per_post: 20
   max_videos_per_post: 10      # max videos per post; images + videos = max 10 items bawat album
-  video_crf: 18                # 18 = visually lossless; 16 = mas mataas
-  video_preset: faster
+  video_crf: 16                # Higher quality encode to reduce visible loss
+  video_preset: medium
   max_video_seconds: 0         # 0 = buong video; hal. 300 = 5 min cap
 
 # ============================================================================
