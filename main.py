@@ -650,6 +650,50 @@ def resolve_video_url(embed, referer=None):
         return None
 
 
+
+def select_best_hls_variant(url, referer=None):
+    """Pumili ng pinakamataas na resolution/bitrate mula sa HLS master playlist."""
+    try:
+        headers = {"Accept": "application/vnd.apple.mpegurl,application/x-mpegURL,*/*"}
+        if referer:
+            headers["Referer"] = referer
+        response = http_get(url, headers=headers, timeout=30)
+        response.raise_for_status()
+        playlist_url = response.url or url
+        body = response.text or ""
+        if "#EXTM3U" not in body:
+            return url
+        variants = []
+        pending_attrs = None
+        for raw_line in body.splitlines():
+            line = raw_line.strip()
+            if not line:
+                continue
+            if line.startswith("#EXT-X-STREAM-INF:"):
+                pending_attrs = line.split(":", 1)[1]
+                continue
+            if line.startswith("#"):
+                continue
+            if pending_attrs is not None:
+                resolution = re.search(r"(?:^|,)RESOLUTION=(\d+)x(\d+)", pending_attrs)
+                bandwidth = re.search(r"(?:^|,)AVERAGE-BANDWIDTH=(\d+)", pending_attrs)
+                if not bandwidth:
+                    bandwidth = re.search(r"(?:^|,)BANDWIDTH=(\d+)", pending_attrs)
+                width, height = (int(resolution.group(1)), int(resolution.group(2))) if resolution else (0, 0)
+                bitrate = int(bandwidth.group(1)) if bandwidth else 0
+                variant_url = urljoin(playlist_url, line)
+                variants.append(((width * height, bitrate, width), variant_url, width, height, bitrate))
+                pending_attrs = None
+        if not variants:
+            return url
+        variants.sort(key=lambda item: item[0], reverse=True)
+        _, best_url, width, height, bitrate = variants[0]
+        log(f"  [quality] selected HLS variant {width}x{height}, {bitrate} bps")
+        return best_url
+    except Exception as e:
+        log(f"  [quality] HLS variant selection fallback: {e}")
+        return url
+
 def ffprobe_ok(path):
     p = subprocess.run(
         [
@@ -719,9 +763,10 @@ def make_video(url, dst, wm, cfg, referer=None):
             f"borderw=1:bordercolor=black@0.6",
         ]
     cmd += [
-        "-c:v", "libx264", "-preset", str(m.get("video_preset", "faster")),
-        "-crf", str(m.get("video_crf", 18)), "-pix_fmt", "yuv420p",
-        "-c:a", "aac", "-b:a", "128k", "-movflags", "+faststart", dst,
+        "-map", "0:v:0", "-map", "0:a?",
+        "-c:v", "libx264", "-preset", str(m.get("video_preset", "medium")),
+        "-crf", str(m.get("video_crf", 16)), "-pix_fmt", "yuv420p",
+        "-c:a", "copy", "-movflags", "+faststart", dst,
     ]
     p = subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True, text=True)
     if p.returncode != 0:
@@ -745,6 +790,8 @@ def fetch_videos(cfg, base, detail, tmp, prefix):
         seen.add(eu)
         try:
             man = resolve_video_url(eu, referer=base + "/")
+            if man and ".m3u8" in man.lower():
+                man = select_best_hls_variant(man, referer=base + "/")
             if not man:
                 log(f"  video {i + 1}: walang manifest ({eu[:80]})")
                 continue
